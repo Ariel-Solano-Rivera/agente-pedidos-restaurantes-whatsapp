@@ -1,4 +1,4 @@
-# Operación diaria: recepción, disponibilidad, horarios y zonas
+# Operación diaria: recepción, disponibilidad, horarios y entrega
 
 ## Propósito y alcance
 
@@ -7,9 +7,9 @@ Pantalla «Operación diaria» para ADMIN y CAJA con cuatro pestañas:
 - **Recepción:** pausar o reanudar, solo ADMIN.
 - **Disponibilidad:** porciones por variante y ajustes con motivo, ADMIN y CAJA.
 - **Horarios:** consulta y alta por día, alta solo ADMIN.
-- **Zonas de entrega:** consulta y alta, alta solo ADMIN.
+- **Entrega:** consulta de tarifa fija; edición solo ADMIN.
 
-No calcula saldos, reservas ni tarifas: muestra lo que devuelve el backend. Creada en la etapa 8; antes no existía pantalla, y este documento describía componentes de `App.tsx` que ya no estaban.
+No calcula saldos ni reservas; muestra la tarifa que devuelve el backend. Creada en la etapa 8.
 
 ## Fuente y dependencias
 
@@ -18,7 +18,7 @@ No calcula saldos, reservas ni tarifas: muestra lo que devuelve el backend. Crea
   - `GET /operation/settings` y `PUT /admin/operation/settings`;
   - `GET /availability` y `POST /availability/adjustments` con `Idempotency-Key`;
   - `GET /operation/schedules` y `POST /admin/schedules`;
-  - `GET /operation/zones` y `POST /admin/zones`.
+  - `GET /operation/delivery-fee` y `PUT /admin/operation/delivery-fee`.
 - Roles: la entrada «Operación diaria» (grupo Operación) se muestra a ADMIN y CAJA. Los botones de alta y pausa solo aparecen para ADMIN; el backend vuelve a validar.
 
 ## Comportamiento visible
@@ -34,9 +34,7 @@ No calcula saldos, reservas ni tarifas: muestra lo que devuelve el backend. Crea
 - **Horarios:** `day_of_week` usa 0 = domingo, 1 = lunes … 6 = sábado (confirmado por el equipo; igual que `EXTRACT(DOW)`).
   - los siete días (de lunes a domingo) con el rango «08:30 – 15:30», «Cerrado» o «Sin horario»;
   - ADMIN agrega el horario de un día que no lo tiene: interruptor «Cerrado todo el día» u horas de apertura y cierre, y la de cierre debe ser posterior.
-- **Zonas de entrega:**
-  - tabla con nombre, tarifa en USD y estado (Activa o Inactiva, con icono);
-  - ADMIN crea una zona con nombre, tarifa de hasta dos decimales y estado. Antes de enviar se avisa si el nombre ya existe.
+- **Entrega:** muestra la tarifa fija por pedido; ADMIN puede guardarla de 0 a 100 USD con hasta dos decimales. Sin tarifa configurada se indica que las entregas no pueden completarse. No solicita zona ni calcula distancia.
 - Avisos de éxito o error con icono (6 s). En móvil, las tablas se desplazan dentro de su tarjeta y los días ocupan dos líneas.
 
 ## Validaciones y errores
@@ -47,7 +45,7 @@ No calcula saldos, reservas ni tarifas: muestra lo que devuelve el backend. Crea
 
 ## Estados de interfaz
 
-Esqueletos por pestaña y vacíos explicados («Sin disponibilidad registrada», «Sin zonas de entrega»).
+Esqueletos por pestaña y vacíos explicados («Sin disponibilidad registrada», «Tarifa sin configurar»).
 
 ## Pruebas
 
@@ -59,7 +57,7 @@ Esqueletos por pestaña y vacíos explicados («Sin disponibilidad registrada»,
 ## TBD / exclusiones
 
 - **Backend pendiente:**
-  - editar o borrar horarios, cierres excepcionales y editar o desactivar zonas;
+  - editar o borrar horarios y cierres excepcionales; las rutas históricas de zonas quedan fuera de esta pantalla;
   - consultar el historial de movimientos de disponibilidad;
   - auditoría de la pausa de recepción;
-  - error 409 claro al repetir el nombre de una zona (hoy lo impide la restricción de la base).
+  - error 409 claro al repetir el nombre de una zona en la API histórica (hoy lo impide la restricción de la base).

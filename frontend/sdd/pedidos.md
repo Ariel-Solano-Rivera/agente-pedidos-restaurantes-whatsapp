@@ -57,4 +57,4 @@ Lista de pedidos sintéticos con filtros, búsqueda y paginación resueltos en e
 
 - El tablero de cocina con arrastrar y soltar vive en `cocina.md`.
 - Actualización automática de la lista; número correlativo por restaurante (TBD en el backend).
-- Creación de pedidos, reserva efectiva y vencimiento.
+- Reserva efectiva y vencimiento. La creación de una solicitud con carrito se prueba desde `carrito-conversacional.md`; al confirmar aparece con el mismo estado pendiente y controles de esta pantalla.

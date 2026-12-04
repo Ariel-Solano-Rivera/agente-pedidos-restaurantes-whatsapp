@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 
-export type User = { email: string; restaurantId: string; roles: string[] };
+export type User = { email: string; restaurantId: string | null; roles: string[] };
 type ApiError = { message: string };
 
 export async function api<T>(path: string, auth: string, init?: RequestInit): Promise<T> {

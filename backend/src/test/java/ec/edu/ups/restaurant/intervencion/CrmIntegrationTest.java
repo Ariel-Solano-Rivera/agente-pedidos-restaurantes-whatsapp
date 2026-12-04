@@ -34,8 +34,15 @@ class CrmIntegrationTest extends IntegrationTest {
   void tabsAndSearchAreComputedInTheBackend() {
     assertThat(ids(CAJA, "/api/v1/crm/conversations?tab=PENDING&size=100")).contains(conv(1), conv(3), conv(6), ORIGINAL).doesNotContain(conv(4), conv(5), conv(7));
     assertThat(ids(CAJA, "/api/v1/crm/conversations?tab=HUMAN&size=100")).contains(conv(3), ORIGINAL).doesNotContain(conv(1), conv(4));
+    assertThat(ids(CAJA, "/api/v1/crm/conversations?tab=MINE&size=100")).isNotEmpty();
+    assertThat(ids(CAJA, "/api/v1/crm/conversations?tab=AI&size=100")).contains(conv(4));
+    assertThat(ids(CAJA, "/api/v1/crm/conversations?tab=RESOLVED&size=100")).contains(conv(5));
     assertThat(ids(CAJA, "/api/v1/crm/conversations?q=000000006")).containsExactly(conv(6));
+    Map<String, Object> metrics = get(CAJA, "/api/v1/crm/conversations/metrics");
+    assertThat(((Number) metrics.get("requiresAttention")).longValue()).isPositive();
+    assertThat(((Number) metrics.get("humanControl")).longValue()).isEqualTo(2L);
     as(COCINA).get().uri("/api/v1/crm/conversations").exchange().expectStatus().isForbidden();
+    as(COCINA).get().uri("/api/v1/crm/conversations/metrics").exchange().expectStatus().isForbidden();
     as(CAJA).get().uri("/api/v1/crm/conversations?tab=OTRA").exchange().expectStatus().isBadRequest();
   }
 

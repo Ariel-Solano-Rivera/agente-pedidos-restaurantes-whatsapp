@@ -20,4 +20,24 @@ management:
       exposure:
         include: health
 app:
-  orders:
+  mapbox:
+    access-token: ${MAPBOX_ACCESS_TOKEN:}
+    base-url: ${MAPBOX_BASE_URL:https://api.mapbox.com}
+  whatsapp:
+    verify-token: ${WHATSAPP_VERIFY_TOKEN:}
+    app-secret: ${META_APP_SECRET:}
+    access-token: ${WHATSAPP_ACCESS_TOKEN:}
+    phone-number-id: ${WHATSAPP_PHONE_NUMBER_ID:}
+    business-account-id: ${WHATSAPP_BUSINESS_ACCOUNT_ID:}
+    restaurant-id: ${WHATSAPP_RESTAURANT_ID:}
+    graph-api-version: ${META_GRAPH_API_VERSION:v23.0}
+    graph-base-url: ${META_GRAPH_BASE_URL:https://graph.facebook.com}
+  llm:
+    provider: ${LLM_PROVIDER:groq}
+    max-output-tokens: ${LLM_MAX_OUTPUT_TOKENS:350}
+    groq-api-key: ${GROQ_API_KEY:}
+    groq-model: ${GROQ_MODEL:qwen/qwen3.8-27b}
+    groq-base-url: ${GROQ_BASE_URL:https://api.groq.com/openai/v1}
+    openai-api-key: ${OPENAI_API_KEY:}
+    openai-model: ${OPENAI_MODEL:gpt-6-luna}
+    openai-base-url: ${OPENAI_BASE_URL:https://api.openai.com/v1}

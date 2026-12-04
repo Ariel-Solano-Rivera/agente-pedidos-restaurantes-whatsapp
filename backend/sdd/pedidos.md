@@ -2,12 +2,12 @@
 
 ## Propósito y alcance
 
-Proyecta pedidos sintéticos existentes con sus unidades históricas, los lista con filtros y paginación en el backend y ejecuta los cambios de estado permitidos por rol: avanzar y retroceder un paso con motivo (los tres roles; segunda ronda, bloque C). El «deshacer» de cocina se retiró. La creación de pedidos, la reserva y el vencimiento siguen fuera de este incremento (ADR-001).
+Proyecta pedidos sintéticos y solicitudes confirmadas desde el carrito conversacional con sus unidades históricas, los lista con filtros y paginación en el backend y ejecuta los cambios de estado permitidos por rol: avanzar y retroceder un paso con motivo (los tres roles; segunda ronda, bloque C). El «deshacer» de cocina se retiró. La reserva y el vencimiento siguen fuera de este incremento (ADR-001).
 
 ## Fuente y dependencias
 
 - Código: `pedidos/OrderController.java` (API), `pedidos/OrderTransitionPolicy.java` (matriz de transiciones, única autoridad), `pedidos/OrderFilter.java` (filtros validados), `pedidos/OrderReportingService.java` (contrato interno de lectura), `common/ApiException.java`.
-- Tablas: `customer_order`, `order_unit`, `order_unit_option`, `order_status_history`, `idempotency_operation`, `audit_log`, `delivery_zone`, `app_user`, `restaurant.timezone`. Migraciones V1, V8 y V10.
+- Tablas: `customer_order`, `order_unit`, `order_unit_option`, `order_status_history`, `idempotency_operation`, `audit_log`, `delivery_zone`, `app_user`, `restaurant.timezone`. V18 las alimenta desde el carrito conversacional tras la confirmación.
 - Consumidores: `frontend/src/features/pedidos/OrdersPage.tsx`; `administracion/DashboardController` vía `OrderReportingService`.
 
 ## Contratos y permisos
@@ -42,6 +42,7 @@ Proyecta pedidos sintéticos existentes con sus unidades históricas, los lista 
 - Las filas históricas con `change_type = DESHACER` (anteriores al bloque C) se conservan; la restricción CHECK de V10 sigue admitiendo el valor, pero el código ya no lo genera y `POST /orders/{id}/undo` responde 404.
 - Errores: 400 `IDEMPOTENCY_KEY_REQUIRED`, `STATUS_INVALID`, `REASON_REQUIRED`, `REASON_INVALID`, `REASON_TEXT_REQUIRED`, `REASON_TOO_LONG`; 403 `FORBIDDEN`; 404 `ORDER_NOT_FOUND`; 409 `TRANSITION_NOT_ALLOWED`.
 - El código público `PED-XXXXXXXX` se deriva de los primeros 8 caracteres del UUID.
+- Una solicitud conversacional confirmada entra como `PENDING_DECISION`, con `confirmed_by_customer_at`, nombre, teléfono, modalidad, unidades y total del carrito. El pago inicial es `PENDING`, pero no se crea un comprobante ni queda confirmado.
 - `OrderReportingService` es el contrato interno de solo lectura para otros módulos; expone el plato con más unidades históricas sin revelar tablas.
 
 ## Aislamiento, trazabilidad e idempotencia
@@ -58,11 +59,12 @@ Proyecta pedidos sintéticos existentes con sus unidades históricas, los lista 
 - `OrdersIntegrationTest.facetsCountEachGroupWithTheOtherFiltersAndStayIsolated`: la suma de cada grupo coincide con el total de la lista; cada opción coincide con el total filtrado; elegir un estado no cambia su propio grupo y sí los demás; COCINA sin grupo de pago y con 403 al filtrar por pago; otro restaurante solo cuenta sus pedidos; estado inválido → 400.
 - `OrdersIntegrationTest.boardListsActiveOrdersWithUnitsWithoutAmountsAndRoleTransitions`: solo estados activos, unidades sin importes, `READY` solo con retroceso para COCINA, transiciones por rol tras avanzar y aislamiento del otro restaurante.
 - `scripts/smoke.ps1`: COCINA lista pedidos sin montos y Sierra Verde recibe 404 en un pedido de Mar Azul.
+- `RagTestChatIntegrationTest` verifica que una confirmación desde el carrito crea un pedido propio `PENDING_DECISION` que el panel puede listar.
 
 ## TBD / exclusiones
 
 - **TBD (ADR-001):** ¿se permite volver de `ACCEPTED` a `PENDING_DECISION`? Afecta la reserva.
 - **TBD:** ¿número correlativo por restaurante (#0001) en lugar de `PED-XXXXXXXX`? Requiere columna nueva.
 - **TBD:** ¿cómo identificar a la persona si cocina comparte una cuenta (PIN por persona)? El historial de retrocesos guarda al autor de la cuenta.
-- Carrito, confirmación de cliente, creación de pedidos, reserva efectiva, vencimiento automático, notificaciones y política de pago por transición.
+- Reserva efectiva, vencimiento automático, notificaciones y política de pago por transición. La creación actual solo proviene del canal privado de pruebas; el webhook oficial todavía no la invoca.
 - `order_unit_option` no tiene columna de cantidad: el mismo extra elegido dos veces son dos filas con el mismo nombre (el panel las agrupa como «x2»); cambiarlo requeriría migración (TBD).

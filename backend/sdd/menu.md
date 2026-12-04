@@ -2,13 +2,13 @@
 
 ## Propósito y alcance
 
-Consulta categorías y platos del restaurante, y permite a ADMIN crear un plato con sus opciones permitidas provenientes del catálogo. Es la fuente futura del contenido RAG, pero no implementa RAG.
+Consulta categorías y platos del restaurante, y permite a ADMIN crear un plato con sus opciones permitidas provenientes del catálogo. Sus tablas vigentes alimentan directamente la recuperación textual de `menu-rag`; este módulo no genera respuestas.
 
 ## Fuente y dependencias
 
 - Código: `menu/MenuController.java`.
 - Tablas: `category`, `menu_presentation`, `catalog_ingredient`, `dish`, `sellable_variant`, `extra_option`, `removable_ingredient`, `preparation_instruction`, `availability`, `dish_image`.
-- Consumidores: panel de menú y futuro módulo `menu-rag`.
+- Consumidores: panel de menú y `menurag/MenuRagService`.
 
 ## Contratos y permisos
 
@@ -24,6 +24,7 @@ Consulta categorías y platos del restaurante, y permite a ADMIN crear un plato 
 - Editar cambia categoría, nombre, descripción, la presentación y precio de la primera variante por orden alfabético de nombre (al renombrarla puede cambiar cuál es la primera), y reemplaza extras y retirables en una transacción. Cada opción se valida contra el catálogo activo del restaurante y copia su nombre; listas vacías los quitan. Una imagen opcional usa la carga existente. Activar/desactivar solo cambia `dish.active`.
 - Eliminar borra imagen, opciones, disponibilidad y variantes dentro de una transacción; se rechaza con 409 cuando alguna variante registra movimientos de disponibilidad, preservando la trazabilidad.
 - Las opciones opcionales vacías se interpretan como listas vacías.
+- `removable_ingredient.removable` distingue un ingrediente informativo de una opción autorizada para retirar. V20 activa `Pescado` solo en el Encebollado ficticio de Mar Azul; el panel y `menu-rag` deben tratar únicamente los registros con `removable=true` como retirables.
 - La imagen (bloque D) se lee con un límite de 2 MB (413 `IMAGE_TOO_LARGE`), se valida por su firma real como PNG, JPEG o WebP ignorando el tipo declarado (400 `IMAGE_INVALID_TYPE`; vacío 400 `IMAGE_EMPTY`), se convierte con `common/ImageService` (lado máximo 1600 px, WebP con calidad 0,82, transparencia conservada) en `Schedulers.boundedElastic()` y se guarda siempre como `image/webp` con la clave del restaurante y plato; un nuevo envío reemplaza la previa. Las imágenes guardadas antes del bloque D se mantienen en su formato hasta que se vuelvan a subir.
 - Nombres de extras: V14 renombra en `catalog_ingredient` y `extra_option` los elementos «X extra» a «X» cuando no existe ya «X» (sin tocar `order_unit_option.name_snapshot`); la palabra «extra» la calcula el panel. Si coexistieran «X» y «X extra», se dejan y queda como TBD.
 
@@ -36,4 +37,4 @@ Consulta categorías y platos del restaurante, y permite a ADMIN crear un plato 
 
 - **TBD:** ¿cómo marca ADMIN/CAJA un plato como agotado o pasa una variante a «sin control de cantidad» desde el panel? Hoy `sold_out` solo se cambia por base de datos y el primer ajuste activa el control. ¿Una reserva futura debe validar stock en variantes sin control?
 - **TBD:** ¿la categoría debe estar activa para crear o editar un plato?
-- Edición de instrucciones y múltiples presentaciones, auditoría de cambios de menú y sincronización/invalidez del índice RAG.
+- Edición de instrucciones y múltiples presentaciones, auditoría de cambios de menú. El RAG textual actual no materializa un índice; sincronización/invalidez será necesaria si se incorporan embeddings.

@@ -31,8 +31,10 @@ public class OperationController {
   public record Adjustment(@NotNull UUID variantId,int delta,@NotBlank String reason) {}
   public record SoldOutInput(@NotNull Boolean soldOut) {}
   public record DishSoldOut(UUID dishId, boolean soldOut, int variants) {}
-  public record Zone(UUID id,String name,String fee,boolean active) {}
-  public record ZoneInput(@NotBlank String name,@NotBlank String fee,boolean active) {}
+  public record Zone(UUID id,String name,String fee,boolean active,String maxDistanceKm) {}
+  public record ZoneInput(@NotBlank String name,@NotBlank String fee,boolean active,@NotBlank String maxDistanceKm) {}
+  public record DeliveryFee(String fee) {}
+  public record DeliveryFeeInput(@NotBlank String fee) {}
   public record Schedule(UUID id,int dayOfWeek,LocalTime opensAt,LocalTime closesAt,boolean closed) {}
   public record ScheduleInput(int dayOfWeek,@NotNull LocalTime opensAt,@NotNull LocalTime closesAt,boolean closed) {}
 
@@ -40,6 +42,23 @@ public class OperationController {
   public Mono<Settings> settings() { return Tenant.restaurantId().flatMap(r -> db.sql("SELECT reception_paused,pause_reason FROM operation_settings WHERE restaurante_id=:r").bind("r",r).map((x,m)->new Settings(x.get("reception_paused",Boolean.class),x.get("pause_reason",String.class))).one()); }
   @PutMapping("/admin/operation/settings") @PreAuthorize("hasRole('ADMIN')")
   public Mono<Settings> updateSettings(@Valid @RequestBody SettingsInput input,@AuthenticationPrincipal AppPrincipal user) { return Tenant.restaurantId().flatMap(r -> db.sql("UPDATE operation_settings SET reception_paused=:p,pause_reason=:reason,updated_at=now(),updated_by=:u WHERE restaurante_id=:r").bind("p",input.receptionPaused()).bind("reason",input.pauseReason()==null?"":input.pauseReason()).bind("u",user.id()).bind("r",r).fetch().rowsUpdated().thenReturn(new Settings(input.receptionPaused(),input.pauseReason()))); }
+  @GetMapping("/operation/delivery-fee")
+  public Mono<DeliveryFee> deliveryFee() { return Tenant.restaurantId().flatMap(r -> db.sql("SELECT delivery_flat_fee FROM operation_settings WHERE restaurante_id=:r")
+    .bind("r", r).map((row, m) -> { java.math.BigDecimal fee = row.get("delivery_flat_fee", java.math.BigDecimal.class); return new DeliveryFee(fee == null ? null : fee.toPlainString()); }).one()); }
+  @PutMapping("/admin/operation/delivery-fee") @PreAuthorize("hasRole('ADMIN')")
+  public Mono<DeliveryFee> updateDeliveryFee(@Valid @RequestBody DeliveryFeeInput input, @AuthenticationPrincipal AppPrincipal user) {
+    java.math.BigDecimal fee;
+    try { fee = new java.math.BigDecimal(input.fee().trim()); }
+    catch (NumberFormatException error) { return Mono.error(new ApiException(HttpStatus.BAD_REQUEST, "DELIVERY_FEE_INVALID", "Indica una tarifa válida con hasta dos decimales.")); }
+    if (fee.signum() < 0 || fee.scale() > 2 || fee.compareTo(new java.math.BigDecimal("100.00")) > 0)
+      return Mono.error(new ApiException(HttpStatus.BAD_REQUEST, "DELIVERY_FEE_INVALID", "La tarifa debe estar entre $0 y $100 con hasta dos decimales."));
+    java.math.BigDecimal selected = fee.setScale(2);
+    return Tenant.restaurantId().flatMap(r -> tx.transactional(db.sql("UPDATE operation_settings SET delivery_flat_fee=:fee,updated_at=now(),updated_by=:user WHERE restaurante_id=:r")
+      .bind("fee", selected).bind("user", user.id()).bind("r", r).fetch().rowsUpdated()
+      .then(db.sql("INSERT INTO audit_log(id,restaurante_id,actor_user_id,action,entity_type,entity_id,correlation_id) VALUES(:id,:r,:user,'DELIVERY_FLAT_FEE_UPDATED','OPERATION',:r,:corr)")
+        .bind("id", UUID.randomUUID()).bind("r", r).bind("user", user.id()).bind("corr", UUID.randomUUID()).fetch().rowsUpdated())
+      .thenReturn(new DeliveryFee(selected.toPlainString()))));
+  }
   @GetMapping("/availability")
   public Flux<Availability> availability() { return Tenant.restaurantId().flatMapMany(r -> db.sql("SELECT v.id,d.name dish,v.name variant,a.on_hand,a.reserved,a.sold_out FROM availability a JOIN sellable_variant v ON v.id=a.variant_id AND v.restaurante_id=a.restaurante_id JOIN dish d ON d.id=v.dish_id AND d.restaurante_id=v.restaurante_id WHERE a.restaurante_id=:r ORDER BY d.name,v.name").bind("r",r).map((x,m)->new Availability(x.get("id",UUID.class),x.get("dish",String.class),x.get("variant",String.class),x.get("on_hand",Integer.class),x.get("reserved",Integer.class),x.get("sold_out",Boolean.class))).all()); }
   @PostMapping("/availability/adjustments") @PreAuthorize("hasAnyRole('ADMIN','CAJA')")
@@ -90,8 +109,18 @@ public class OperationController {
       .bind("r", r).bind("d", dishId).map((row, m) -> new DishSoldOut(dishId, Boolean.TRUE.equals(row.get("s", Boolean.class)), variants)).one();
   }
 
-  @GetMapping("/operation/zones") public Flux<Zone> zones(){return Tenant.restaurantId().flatMapMany(r->db.sql("SELECT id,name,fee,active FROM delivery_zone WHERE restaurante_id=:r ORDER BY name").bind("r",r).map((x,m)->new Zone(x.get("id",UUID.class),x.get("name",String.class),x.get("fee",java.math.BigDecimal.class).toPlainString(),x.get("active",Boolean.class))).all());}
-  @PostMapping("/admin/zones") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasRole('ADMIN')") public Mono<Zone> zone(@Valid @RequestBody ZoneInput i){UUID id=UUID.randomUUID();return Tenant.restaurantId().flatMap(r->db.sql("INSERT INTO delivery_zone(id,restaurante_id,name,fee,active) VALUES(:id,:r,:n,:f,:a)").bind("id",id).bind("r",r).bind("n",i.name()).bind("f",new java.math.BigDecimal(i.fee())).bind("a",i.active()).fetch().rowsUpdated().thenReturn(new Zone(id,i.name(),i.fee(),i.active())));}
+  @GetMapping("/operation/zones") public Flux<Zone> zones(){return Tenant.restaurantId().flatMapMany(r->db.sql("SELECT id,name,fee,active,max_distance_km FROM delivery_zone WHERE restaurante_id=:r ORDER BY name").bind("r",r).map((x,m)->new Zone(x.get("id",UUID.class),x.get("name",String.class),x.get("fee",java.math.BigDecimal.class).toPlainString(),x.get("active",Boolean.class),x.get("max_distance_km",java.math.BigDecimal.class)==null?null:x.get("max_distance_km",java.math.BigDecimal.class).toPlainString())).all());}
+  @PostMapping("/admin/zones") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasRole('ADMIN')") public Mono<Zone> zone(@Valid @RequestBody ZoneInput i){
+    java.math.BigDecimal fee, radius;
+    try { fee=new java.math.BigDecimal(i.fee()); radius=new java.math.BigDecimal(i.maxDistanceKm()); }
+    catch (NumberFormatException error) { return Mono.error(new ApiException(HttpStatus.BAD_REQUEST,"DELIVERY_ZONE_INVALID","Tarifa y distancia deben ser números válidos.")); }
+    if (fee.signum()<0 || radius.signum()<=0 || radius.compareTo(new java.math.BigDecimal("200"))>0 || radius.scale()>2)
+      return Mono.error(new ApiException(HttpStatus.BAD_REQUEST,"DELIVERY_ZONE_INVALID","La tarifa debe ser positiva y la distancia entre 0.01 y 200 km."));
+    UUID id=UUID.randomUUID();
+    return Tenant.restaurantId().flatMap(r->db.sql("INSERT INTO delivery_zone(id,restaurante_id,name,fee,active,max_distance_km) VALUES(:id,:r,:n,:f,:a,:km)")
+      .bind("id",id).bind("r",r).bind("n",i.name()).bind("f",fee).bind("a",i.active()).bind("km",radius).fetch().rowsUpdated()
+      .thenReturn(new Zone(id,i.name(),fee.toPlainString(),i.active(),radius.toPlainString())));
+  }
   @GetMapping("/operation/schedules") public Flux<Schedule> schedules(){return Tenant.restaurantId().flatMapMany(r->db.sql("SELECT id,day_of_week,opens_at,closes_at,closed FROM opening_hours WHERE restaurante_id=:r ORDER BY day_of_week").bind("r",r).map((x,m)->new Schedule(x.get("id",UUID.class),x.get("day_of_week",Integer.class),x.get("opens_at",LocalTime.class),x.get("closes_at",LocalTime.class),x.get("closed",Boolean.class))).all());}
   @PostMapping("/admin/schedules") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasRole('ADMIN')") public Mono<Schedule> schedule(@Valid @RequestBody ScheduleInput i){if(i.dayOfWeek()<0||i.dayOfWeek()>6)return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST,"Día inválido"));UUID id=UUID.randomUUID();return Tenant.restaurantId().flatMap(r->db.sql("INSERT INTO opening_hours(id,restaurante_id,day_of_week,opens_at,closes_at,closed) VALUES(:id,:r,:d,:o,:c,:x)").bind("id",id).bind("r",r).bind("d",i.dayOfWeek()).bind("o",i.opensAt()).bind("c",i.closesAt()).bind("x",i.closed()).fetch().rowsUpdated().thenReturn(new Schedule(id,i.dayOfWeek(),i.opensAt(),i.closesAt(),i.closed())));}
   private Mono<Availability> oneAvailability(UUID r,UUID v){return db.sql("SELECT v.id,d.name dish,v.name variant,a.on_hand,a.reserved,a.sold_out FROM availability a JOIN sellable_variant v ON v.id=a.variant_id AND v.restaurante_id=a.restaurante_id JOIN dish d ON d.id=v.dish_id AND d.restaurante_id=v.restaurante_id WHERE a.restaurante_id=:r AND a.variant_id=:v").bind("r",r).bind("v",v).map((x,m)->new Availability(x.get("id",UUID.class),x.get("dish",String.class),x.get("variant",String.class),x.get("on_hand",Integer.class),x.get("reserved",Integer.class),x.get("sold_out",Boolean.class))).one().switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND,"Variante no encontrada")));}

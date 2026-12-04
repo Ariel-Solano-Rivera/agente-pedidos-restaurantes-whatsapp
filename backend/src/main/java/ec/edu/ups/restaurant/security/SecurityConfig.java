@@ -20,6 +20,8 @@ public class SecurityConfig {
     return http.csrf(csrf -> csrf.disable())
       .authorizeExchange(exchanges -> exchanges
         .pathMatchers("/actuator/health").permitAll()
+        .pathMatchers(HttpMethod.GET, "/webhooks/whatsapp").permitAll()
+        .pathMatchers(HttpMethod.POST, "/webhooks/whatsapp").permitAll()
         .pathMatchers(HttpMethod.OPTIONS, "/**").permitAll()
         .pathMatchers("/api/**").authenticated()
         .anyExchange().denyAll())

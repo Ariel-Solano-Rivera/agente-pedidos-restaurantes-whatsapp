@@ -5,6 +5,7 @@ import './login.css';
 
 /** Cuentas ficticias de la guía de ejecución (docs/guia-ejecucion.md); solo para la demostración local. */
 const DEMO_ACCOUNTS = [
+  { email: 'platform@tesis.test', role: 'Plataforma', place: 'Administración general' },
   { email: 'admin@marazul.test', role: 'Administración', place: 'Mar Azul' },
   { email: 'caja@marazul.test', role: 'Caja', place: 'Mar Azul' },
   { email: 'cocina@marazul.test', role: 'Cocina', place: 'Mar Azul' },

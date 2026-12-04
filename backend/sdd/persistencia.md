@@ -6,12 +6,13 @@ Describe las migraciones PostgreSQL que sostienen el incremento administrativo. 
 
 ## Fuente y dependencias
 
-- Migraciones: `src/main/resources/db/migration/V1__administrative_schema.sql` a `V14__unify_extra_names.sql`.
+- Migraciones: `src/main/resources/db/migration/V1__administrative_schema.sql` a `V22__flat_delivery_fee.sql`.
 - Arranque: Flyway se ejecuta por JDBC solo durante inicio; las rutas usan R2DBC.
 
 ## Reglas implementadas
 
 - Entidades dependientes incluyen `restaurante_id`; datos semilla contienen dos restaurantes ficticios.
+- `restaurant` conserva nombre obligatorio, dirección y contacto opcionales propios; el perfil administrativo los actualiza sin migración, pues las tres columnas ya existen desde V1.
 - El esquema incluye menú, disponibilidad, movimientos, configuración, pedidos históricos, pagos, conversaciones, derivaciones, tareas compartidas e idempotencia.
 - `dashboard_task` se filtra por `restaurante_id`, conserva fecha programada y admite únicamente los estados `SCHEDULED`, `COMPLETED` o `CANCELLED`; la pantalla Inicio solo lee las tareas programadas.
 - `dish_image` usa la clave compuesta `(restaurante_id,dish_id)`, admite solo JPEG/PNG/WebP y limita el binario a 2 MB; desde el bloque D el backend guarda siempre `image/webp`; la semilla no contiene imágenes reales.
@@ -23,11 +24,18 @@ Describe las migraciones PostgreSQL que sostienen el incremento administrativo. 
 - V12 crea `customer` (único por `(restaurante_id, phone)`), añade `customer_id` con FK compuesta a `conversation` y `customer_order` (rellenado por teléfono), crea `conversation_message` (autor `CUSTOMER|AGENT|STAFF`, cuerpo de 1 a 2000 caracteres, `external_message_id` único por restaurante, FK compuesta a la conversación, `STAFF` exige `author_user_id`) y CHECK de `conversation.control_mode` y `human_handoff.status`. Siembra 7 conversaciones ficticias (6 de Mar Azul, 1 de Sierra Verde) con mensajes y derivaciones abiertas, en atención y resueltas.
 - V13 crea `restaurant_branding` (PK `restaurante_id`, colores `#RRGGBB` en mayúsculas con CHECK, logo `BYTEA` de hasta 2 MB con tipo `image/png|jpeg|webp`, ambos nulos o ambos presentes, `updated_by`/`updated_at`). Siembra el tema por defecto para Mar Azul y una marca verde ficticia para Sierra Verde.
 - V14 (segunda ronda, bloque D) renombra «X extra» a «X» en `catalog_ingredient` y `extra_option` cuando no choca con un nombre existente, sin tocar `order_unit_option.name_snapshot` ni borrar filas (en la semilla: «Camarón extra» pasa a «Camarón»).
+- V15 habilita `pg_trgm` y `unaccent`, crea `whatsapp_channel` sin secretos, añade a `conversation` la identidad externa única por restaurante/canal/remitente y añade a `conversation_message` el estado del procesamiento del agente (`PROCESSING`, `RESPONDED`, `HANDOFF`, `SKIPPED`, `FAILED_RETRYABLE` o `REVIEW_REQUIRED`).
+- V16 añade `restaurant.active`, las cuentas globales independientes `platform_user`, la auditoría `platform_audit_log` y la idempotencia `platform_idempotency_operation`. Si el restaurante está inactivo, su `app_user` no autentica; no se borra información de negocio. Siembra únicamente `platform@tesis.test` para la demostración local.
+- V17 crea `platform_business_billing` (una tarifa configurable por restaurante: monto mensual no negativo, moneda ISO y día 1–31) y `platform_monthly_payment` (una constancia manual única por negocio y período, con monto, moneda y vencimiento copiados). La semilla configura valores ficticios y un pago de demostración del período actual; no integra pasarelas ni instrumentos financieros.
+- V18 crea `conversation_cart` (uno por conversación), sus unidades y opciones por unidad. Conserva modalidad y datos de revisión hasta enlazar el pedido creado; no incorpora reservas ni pagos. V19 añade `checkout_step` (`ITEMS`, `FULFILLMENT`, `NAME`, `ADDRESS`, `ZONE`, `PICKUP_TIME`, `CONFIRMATION` o `SUBMITTED`) para reanudar el checkout conversacional sin requerir formulario.
+- V20 habilita la opción ficticia de retirar «Pescado» solo en el Encebollado de Mar Azul, por identificadores del restaurante, plato y opción. La semilla histórica V2 no se altera.
+- V21 agrega al restaurante un par opcional de coordenadas de salida y a cada zona un radio máximo opcional en km; siembra centro de Cuenca como origen ficticio de Mar Azul y 5 km para su zona central. No conserva coordenadas de clientes ni altera pedidos históricos.
+- V22 agrega `operation_settings.delivery_flat_fee` y `conversation_cart.delivery_fee_snapshot`, con controles de no negatividad; congela en carritos ya avanzados la tarifa previa de su zona y siembra $2,00 para Mar Azul Ficticio. El checkout nuevo no consulta las zonas.
 - Credenciales de demostración se regeneran como BCrypt en la migración V5 y son solo para entorno local.
 
 ## Pruebas
 
-- Arranque Docker y `OrdersIntegrationTest` (Testcontainers) aplican Flyway V1 a V14 correctamente.
+- Arranque Docker y las pruebas de integración (Testcontainers) aplican Flyway V1 a V22 correctamente.
 - La prueba de humo valida aislamiento entre los dos restaurantes ficticios.
 
 ## TBD / exclusiones

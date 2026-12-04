@@ -8,8 +8,9 @@ import './settings.css';
 
 const HEX = /^#[0-9A-Fa-f]{6}$/;
 const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
-type Tab = 'brand' | 'appearance';
+type Tab = 'business' | 'brand' | 'appearance';
 type Notice = { tone: 'ok' | 'error'; text: string };
+type BusinessProfile = { name: string; address: string | null; contact: string | null; deliveryLatitude: number | null; deliveryLongitude: number | null };
 
 /** Fila de ajustes: título y explicación a la izquierda, control a la derecha (referencia marca-01). */
 function Row({ title, hint, children, id }: { title: string; hint: string; children: ReactNode; id?: string }) {
@@ -49,6 +50,48 @@ function Preview({ primary, secondary, logoUrl, fallback }: { primary: string; s
     <div className="st-preview__main"><span className="st-preview__title" /><span className="st-preview__line" /><div className="st-preview__row"><span className="st-preview__btn">Aceptar</span><span className="st-preview__link">Ver detalle</span></div>
       <div className="st-preview__bars"><span style={{ height: '40%' }} /><span style={{ height: '70%' }} /><span style={{ height: '55%' }} /><span style={{ height: '90%' }} /></div></div>
   </div>;
+}
+
+function BusinessTab({ auth, say }: { auth: string; say: (notice: Notice) => void }) {
+  const [saved, setSaved] = useState<BusinessProfile>(); const [name, setName] = useState(''); const [address, setAddress] = useState(''); const [contact, setContact] = useState(''); const [latitude, setLatitude] = useState(''); const [longitude, setLongitude] = useState(''); const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void api<BusinessProfile>('/admin/business-profile', auth).then(profile => {
+      if (!active) return;
+      setSaved(profile); setName(profile.name); setAddress(profile.address ?? ''); setContact(profile.contact ?? ''); setLatitude(profile.deliveryLatitude == null ? '' : String(profile.deliveryLatitude)); setLongitude(profile.deliveryLongitude == null ? '' : String(profile.deliveryLongitude));
+    }).catch(caught => { if (active) say({ tone: 'error', text: caught instanceof Error ? caught.message : 'No se pudo cargar la información del negocio.' }); });
+    return () => { active = false; };
+  }, [auth, say]);
+  if (!saved) return <div className="st-loading"><Skeleton height={64} radius="var(--radius-md)" /><Skeleton height={64} radius="var(--radius-md)" /><Skeleton height={64} radius="var(--radius-md)" /></div>;
+
+  const dirty = name !== saved.name || address !== (saved.address ?? '') || contact !== (saved.contact ?? '') || latitude !== (saved.deliveryLatitude == null ? '' : String(saved.deliveryLatitude)) || longitude !== (saved.deliveryLongitude == null ? '' : String(saved.deliveryLongitude));
+  const valid = Boolean(name.trim()) && ((latitude === '' && longitude === '') || (latitude !== '' && longitude !== '' && Number(latitude) >= -90 && Number(latitude) <= 90 && Number(longitude) >= -180 && Number(longitude) <= 180));
+  async function save(event: FormEvent) {
+    event.preventDefault(); if (!valid) return;
+    setSaving(true);
+    try {
+      const updated = await api<BusinessProfile>('/admin/business-profile', auth, { method: 'PUT', body: JSON.stringify({ name, address, contact, deliveryLatitude: latitude === '' ? null : Number(latitude), deliveryLongitude: longitude === '' ? null : Number(longitude) }) });
+      setSaved(updated); setName(updated.name); setAddress(updated.address ?? ''); setContact(updated.contact ?? ''); setLatitude(updated.deliveryLatitude == null ? '' : String(updated.deliveryLatitude)); setLongitude(updated.deliveryLongitude == null ? '' : String(updated.deliveryLongitude)); say({ tone: 'ok', text: 'Información del negocio guardada.' });
+    } catch (caught) { say({ tone: 'error', text: caught instanceof Error ? caught.message : 'No se pudo guardar la información del negocio.' }); }
+    finally { setSaving(false); }
+  }
+  return <form className="st-section" onSubmit={event => void save(event)} aria-labelledby="st-business">
+    <h2 id="st-business" className="ds-eyebrow">Información del negocio</h2>
+    <Row title="Nombre del negocio" hint="Es el nombre que identifica a tu restaurante dentro del panel." id="st-business-name">
+      <label className="ds-field" htmlFor="business-name"><span className="ds-sr-only">Nombre del negocio</span><input id="business-name" className="ds-input" value={name} maxLength={120} autoComplete="organization" disabled={saving} aria-invalid={!valid} onChange={event => setName(event.target.value)} /></label>
+      {!valid && <p className="ds-field__error"><Icon name="alert" size={16} />Escribe el nombre del negocio.</p>}
+    </Row>
+    <Row title="Ubicación o dirección" hint="Indica la dirección del local para que el equipo la tenga disponible.">
+      <label className="ds-field" htmlFor="business-address"><span className="ds-sr-only">Ubicación o dirección</span><input id="business-address" className="ds-input" value={address} maxLength={300} autoComplete="street-address" disabled={saving} onChange={event => setAddress(event.target.value)} /></label>
+    </Row>
+    <Row title="Contacto" hint="Teléfono, WhatsApp o correo principal del negocio.">
+      <label className="ds-field" htmlFor="business-contact"><span className="ds-sr-only">Contacto</span><input id="business-contact" className="ds-input" value={contact} maxLength={120} autoComplete="tel" disabled={saving} onChange={event => setContact(event.target.value)} /></label>
+    </Row>
+    <Row title="Punto de salida para entregas" hint="Coordenadas del local. La tarifa se calcula por distancia aproximada en línea recta; el ejemplo ficticio parte del centro de Cuenca.">
+      <div className="form-grid"><label>Latitud<input className="ds-input" type="number" step="0.000001" min="-90" max="90" value={latitude} onChange={event => setLatitude(event.target.value)} /></label><label>Longitud<input className="ds-input" type="number" step="0.000001" min="-180" max="180" value={longitude} onChange={event => setLongitude(event.target.value)} /></label></div>
+    </Row>
+    <div className="st-actions"><button type="button" className="ds-btn ds-btn--secondary" disabled={!dirty || saving} onClick={() => { setName(saved.name); setAddress(saved.address ?? ''); setContact(saved.contact ?? ''); setLatitude(saved.deliveryLatitude == null ? '' : String(saved.deliveryLatitude)); setLongitude(saved.deliveryLongitude == null ? '' : String(saved.deliveryLongitude)); }}>Descartar cambios</button><button type="submit" className="ds-btn ds-btn--primary" disabled={!dirty || !valid || saving}>{saving ? 'Guardando…' : 'Guardar información'}</button></div>
+  </form>;
 }
 
 function BrandTab({ auth, branding, logoUrl, onChanged, say }: { auth: string; branding?: Branding; logoUrl: string; onChanged: () => Promise<void>; say: (notice: Notice) => void }) {
@@ -146,17 +189,18 @@ function AppearanceTab() {
 }
 
 export function SettingsPage({ auth, branding, logoUrl, onBrandingChanged }: { auth: string; branding?: Branding; logoUrl: string; onBrandingChanged: () => Promise<void> }) {
-  const [tab, setTab] = useState<Tab>('brand'); const [notice, setNotice] = useState<Notice>();
+  const [tab, setTab] = useState<Tab>('business'); const [notice, setNotice] = useState<Notice>();
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(undefined), 6000); return () => clearTimeout(timer); }, [notice]);
   return <section className="st">
     <PageHeader title="Configuración" subtitle="Ajustes del restaurante. Solo administración puede modificarlos." />
     <div className="ds-tabs st-tabs" role="tablist" aria-label="Secciones de configuración">
+      <button type="button" role="tab" id="st-tab-business" aria-controls="st-panel" className="ds-tab" aria-selected={tab === 'business'} onClick={() => setTab('business')}>Información del negocio</button>
       <button type="button" role="tab" id="st-tab-brand" aria-controls="st-panel" className="ds-tab" aria-selected={tab === 'brand'} onClick={() => setTab('brand')}>Marca</button>
       <button type="button" role="tab" id="st-tab-appearance" aria-controls="st-panel" className="ds-tab" aria-selected={tab === 'appearance'} onClick={() => setTab('appearance')}>Apariencia</button>
     </div>
     {notice && <p className="orders-notice st-notice" data-tone={notice.tone} role={notice.tone === 'error' ? 'alert' : 'status'}><Icon name={notice.tone === 'ok' ? 'checkCircle' : 'alert'} size={18} />{notice.text}</p>}
     <div id="st-panel" role="tabpanel" aria-labelledby={`st-tab-${tab}`} className="ds-card st-panel">
-      {tab === 'brand' ? <BrandTab auth={auth} branding={branding} logoUrl={logoUrl} onChanged={onBrandingChanged} say={setNotice} /> : <AppearanceTab />}
+      {tab === 'business' ? <BusinessTab auth={auth} say={setNotice} /> : tab === 'brand' ? <BrandTab auth={auth} branding={branding} logoUrl={logoUrl} onChanged={onBrandingChanged} say={setNotice} /> : <AppearanceTab />}
     </div>
   </section>;
 }

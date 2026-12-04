@@ -8,14 +8,14 @@ import './operation.css';
 /** Contratos de operación (docs/contratos-api.md). El panel no calcula saldos, reservas ni tarifas: muestra lo que devuelve el backend. */
 type Settings = { receptionPaused: boolean; pauseReason: string };
 type Availability = { variantId: string; dish: string; variant: string; onHand: number; reserved: number; soldOut: boolean };
-type Zone = { id: string; name: string; fee: string; active: boolean };
+type DeliveryFee = { fee: string | null };
 type Schedule = { id: string; dayOfWeek: number; opensAt: string; closesAt: string; closed: boolean };
-type Tab = 'reception' | 'availability' | 'schedules' | 'zones';
+type Tab = 'reception' | 'availability' | 'schedules' | 'delivery';
 type Notice = { tone: 'ok' | 'error'; text: string };
 
 const TABS: Array<{ id: Tab; label: string; icon: 'pause' | 'utensilsOff' | 'calendar' | 'moto' }> = [
   { id: 'reception', label: 'Recepción', icon: 'pause' }, { id: 'availability', label: 'Disponibilidad', icon: 'utensilsOff' },
-  { id: 'schedules', label: 'Horarios', icon: 'calendar' }, { id: 'zones', label: 'Zonas de entrega', icon: 'moto' },
+  { id: 'schedules', label: 'Horarios', icon: 'calendar' }, { id: 'delivery', label: 'Entrega', icon: 'moto' },
 ];
 /** `day_of_week`: 0 = domingo … 6 = sábado (confirmado; igual que EXTRACT(DOW) y Date.getDay()). Se listan de lunes a domingo. */
 const DAYS = [1, 2, 3, 4, 5, 6, 0].map(day => ({ day, label: ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'][day] }));
@@ -162,50 +162,36 @@ function Schedules({ auth, admin, say }: { auth: string; admin: boolean; say: (n
   </>;
 }
 
-function Zones({ auth, admin, say }: { auth: string; admin: boolean; say: (notice: Notice) => void }) {
-  const rows = useLoad<Zone[]>('/operation/zones', auth);
-  const [open, setOpen] = useState(false); const [name, setName] = useState(''); const [fee, setFee] = useState('1.00'); const [active, setActive] = useState(true);
-  const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+function Delivery({ auth, admin, say }: { auth: string; admin: boolean; say: (notice: Notice) => void }) {
+  const current = useLoad<DeliveryFee>('/operation/delivery-fee', auth);
+  const [fee, setFee] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  useEffect(() => { if (current.data) setFee(current.data.fee ?? ''); }, [current.data]);
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!name.trim()) { setError('Escribe el nombre de la zona.'); return; }
-    if (!/^\d+(\.\d{1,2})?$/.test(fee.trim())) { setError('La tarifa debe ser un número con hasta dos decimales, por ejemplo 1.50.'); return; }
-    if (rows.data?.some(zone => zone.name.toLocaleLowerCase('es') === name.trim().toLocaleLowerCase('es'))) { setError('Ya existe una zona con ese nombre.'); return; }
+    if (!/^\d+(\.\d{1,2})?$/.test(fee.trim()) || Number(fee) > 100) { setError('Indica una tarifa entre $0 y $100 con hasta dos decimales.'); return; }
     setBusy(true); setError('');
-    try { await api('/admin/zones', auth, { method: 'POST', body: JSON.stringify({ name: name.trim(), fee: fee.trim(), active }) }); await rows.reload(); setOpen(false); say({ tone: 'ok', text: `Zona «${name.trim()}» creada.` }); }
-    catch (caught) { setError(errorText(caught, 'No se pudo crear la zona.')); }
+    try { await api('/admin/operation/delivery-fee', auth, { method: 'PUT', body: JSON.stringify({ fee: fee.trim() }) }); await current.reload(); say({ tone: 'ok', text: 'Tarifa fija de entrega guardada.' }); }
+    catch (caught) { setError(errorText(caught, 'No se pudo guardar la tarifa.')); }
     finally { setBusy(false); }
   }
-  if (rows.error) return <EmptyState illustration="error" title="No pudimos cargar las zonas" description={rows.error} />;
-  if (!rows.data) return <div className="op-loading">{[0, 1].map(index => <Skeleton key={index} height={52} radius="var(--radius-md)" />)}</div>;
+  if (current.error) return <EmptyState illustration="error" title="No pudimos cargar la tarifa" description={current.error} />;
+  if (!current.data) return <Skeleton height={90} radius="var(--radius-md)" />;
   return <>
-    <div className="op-toolbar"><p className="op-hint">El personal asigna la zona según la dirección del cliente; no se usa geolocalización.</p>
-      {admin && <button type="button" className="ds-btn ds-btn--primary" onClick={() => { setName(''); setFee('1.00'); setActive(true); setError(''); setOpen(true); }}><Icon name="plus" size={18} />Agregar zona</button>}</div>
-    {rows.data.length === 0 ? <EmptyState title="Sin zonas de entrega" description="Crea una zona para poder aceptar pedidos a domicilio." />
-      : <div className="ds-table-wrap"><table className="ds-table op-table">
-        <thead><tr><th scope="col">Zona</th><th scope="col" className="is-num">Tarifa</th><th scope="col">Estado</th></tr></thead>
-        <tbody>{rows.data.map(zone => <tr key={zone.id}><td data-label="Zona"><b>{zone.name}</b></td><td data-label="Tarifa" className="is-num">{money(zone.fee)}</td>
-          <td data-label="Estado">{zone.active ? <span className="ds-badge" data-status="READY"><Icon name="checkCircle" size={14} />Activa</span> : <span className="ds-badge" data-status="EXPIRED"><Icon name="minusCircle" size={14} />Inactiva</span>}</td></tr>)}</tbody>
-      </table></div>}
-    <p className="op-hint">Editar o desactivar una zona todavía no está disponible en el backend.</p>
-    <Dialog open={open} title="Nueva zona de entrega" busy={busy} onClose={() => setOpen(false)}>
-      <form className="menu-form" onSubmit={submit}>
-        <div className="form-grid"><label>Nombre<input maxLength={120} value={name} onChange={event => setName(event.target.value)} placeholder="Ej.: Zona norte" /></label>
-          <label>Tarifa (USD)<input inputMode="decimal" value={fee} onChange={event => setFee(event.target.value)} /></label></div>
-        <label className="ds-switch"><input type="checkbox" role="switch" checked={active} onChange={event => setActive(event.target.checked)} />Activa</label>
-        {error && <p className="error" role="alert">{error}</p>}
-        <button type="submit" className="ds-btn ds-btn--primary" disabled={busy}>{busy ? 'Guardando…' : 'Crear zona'}</button>
-      </form>
-    </Dialog>
+    <p className="op-hint">La entrega tiene una tarifa única por restaurante. La dirección se guarda para preparar el envío; no se calcula distancia ni zona.</p>
+    <p>Tarifa vigente: <strong>{current.data.fee == null ? 'Sin configurar' : money(current.data.fee)}</strong></p>
+    {admin && <form className="menu-form" onSubmit={submit}>
+      <label>Tarifa fija por entrega (USD)<input inputMode="decimal" value={fee} onChange={event => setFee(event.target.value)} placeholder="2.00" /></label>
+      {error && <p className="error" role="alert">{error}</p>}
+      <button type="submit" className="ds-btn ds-btn--primary" disabled={busy}>{busy ? 'Guardando…' : 'Guardar tarifa'}</button>
+    </form>}
   </>;
 }
-
 export function OperationPage({ auth, user }: { auth: string; user: User }) {
   const admin = user.roles.includes('ROLE_ADMIN'); const canAdjust = admin || user.roles.includes('ROLE_CAJA');
   const [tab, setTab] = useState<Tab>('reception'); const [notice, setNotice] = useState<Notice>();
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(undefined), 6000); return () => clearTimeout(timer); }, [notice]);
   return <section className="op">
-    <PageHeader title="Operación diaria" subtitle="Recepción de pedidos, porciones disponibles, horarios y zonas de entrega." />
+    <PageHeader title="Operación diaria" subtitle="Recepción de pedidos, porciones disponibles, horarios y tarifa de entrega." />
     <div className="ds-tabs op-tabs" role="tablist" aria-label="Secciones de operación">
       {TABS.map(item => <button key={item.id} type="button" role="tab" id={`op-tab-${item.id}`} aria-controls={`op-panel-${item.id}`} className="ds-tab" aria-selected={tab === item.id} onClick={() => setTab(item.id)}><Icon name={item.icon} size={18} />{item.label}</button>)}
     </div>
@@ -214,7 +200,7 @@ export function OperationPage({ auth, user }: { auth: string; user: User }) {
       {tab === 'reception' && <Reception auth={auth} admin={admin} say={setNotice} />}
       {tab === 'availability' && <AvailabilityTab auth={auth} canAdjust={canAdjust} say={setNotice} />}
       {tab === 'schedules' && <Schedules auth={auth} admin={admin} say={setNotice} />}
-      {tab === 'zones' && <Zones auth={auth} admin={admin} say={setNotice} />}
+      {tab === 'delivery' && <Delivery auth={auth} admin={admin} say={setNotice} />}
     </div>
   </section>;
 }

@@ -1,0 +1,165 @@
+package ec.edu.ups.restaurant.agente;
+
+import ec.edu.ups.restaurant.common.ApiException;
+import ec.edu.ups.restaurant.security.AppPrincipal;
+import ec.edu.ups.restaurant.security.Tenant;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.r2dbc.core.DatabaseClient;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.transaction.reactive.TransactionalOperator;
+import org.springframework.web.bind.annotation.*;
+import reactor.core.publisher.Mono;
+
+/** Canal privado de ADMIN para evaluar el mismo agente/RAG sin llamar a WhatsApp ni a Meta. */
+@RestController
+@RequestMapping("/api/v1/admin/rag-test/conversations")
+@PreAuthorize("hasRole('ADMIN')")
+public class RagTestChatController {
+  // `customer.phone` acepta hasta 40 caracteres: "RAG-" + UUID ocupa exactamente 40.
+  private static final String TEST_PHONE_PREFIX = "RAG-";
+
+  private final DatabaseClient db;
+  private final TransactionalOperator tx;
+  private final ConversationCartService carts;
+  private final ConversationIntentService intents;
+
+  public RagTestChatController(DatabaseClient db, TransactionalOperator tx, ConversationCartService carts, ConversationIntentService intents) {
+    this.db = db;
+    this.tx = tx;
+    this.carts = carts;
+    this.intents = intents;
+  }
+
+  public record Input(@NotBlank @Size(max = 2000) String body) {}
+  public record Message(UUID id, String authorType, String body, OffsetDateTime createdAt) {}
+  public record ChatState(UUID id, String controlMode, List<Message> messages, ConversationCartService.Cart cart, List<ConversationCartService.CatalogDish> menu) {}
+  private record TestConversation(UUID id, String customerName, String controlMode) {}
+  private record Inbound(UUID id, TestConversation conversation) {}
+
+  @PostMapping
+  @ResponseStatus(HttpStatus.CREATED)
+  public Mono<ChatState> start(@AuthenticationPrincipal AppPrincipal user) {
+    return Tenant.restaurantId().flatMap(restaurantId -> {
+      UUID customerId = UUID.randomUUID();
+      UUID conversationId = UUID.randomUUID();
+      String phone = TEST_PHONE_PREFIX + conversationId;
+      String customerName = "Cliente de prueba RAG";
+      UUID correlationId = UUID.randomUUID();
+      return tx.transactional(
+        db.sql("INSERT INTO customer(id,restaurante_id,name,phone) VALUES(:id,:r,:name,:phone)")
+          .bind("id", customerId).bind("r", restaurantId).bind("name", customerName).bind("phone", phone).fetch().rowsUpdated()
+          .then(db.sql("INSERT INTO conversation(id,restaurante_id,customer_name,control_mode,correlation_id,customer_id) VALUES(:id,:r,:name,'AGENT',:corr,:customer)")
+            .bind("id", conversationId).bind("r", restaurantId).bind("name", customerName).bind("corr", correlationId).bind("customer", customerId).fetch().rowsUpdated())
+          .then(audit(restaurantId, user.id(), "RAG_TEST_STARTED", conversationId, correlationId)))
+        .then(carts.create(restaurantId, conversationId))
+        .then(state(restaurantId, conversationId));
+    });
+  }
+
+  @GetMapping("/{id}")
+  public Mono<ChatState> get(@PathVariable UUID id) {
+    return Tenant.restaurantId().flatMap(restaurantId -> state(restaurantId, id));
+  }
+
+  @PostMapping("/{id}/messages")
+  public Mono<ChatState> send(@PathVariable UUID id, @Valid @RequestBody Input input, @AuthenticationPrincipal AppPrincipal user) {
+    String body = input.body().trim();
+    return Tenant.restaurantId().flatMap(restaurantId -> testConversation(restaurantId, id)
+      .flatMap(conversation -> insertInbound(restaurantId, conversation, body, user.id())
+        .flatMap(inbound -> {
+          if ("HUMAN".equals(inbound.conversation().controlMode())) {
+            return mark(inbound.id(), "SKIPPED", null).then(state(restaurantId, id));
+          }
+          Mono<ConversationResponseService.Outcome> reply = intents.respond(restaurantId, id, inbound.id(), inbound.conversation().customerName(), body);
+          return reply
+            .onErrorResume(error -> mark(inbound.id(), "FAILED_RETRYABLE", errorCode(error)).then(Mono.error(error)))
+            .flatMap(outcome -> insertAgent(restaurantId, id, outcome.body(), user.id())
+              .then(mark(inbound.id(), outcome.status(), null))
+              .then(state(restaurantId, id)));
+        })));
+  }
+
+  @PostMapping("/{id}/cart/items")
+  public Mono<ChatState> addToCart(@PathVariable UUID id, @RequestBody ConversationCartService.AddItem input) {
+    return Tenant.restaurantId().flatMap(restaurantId -> testConversation(restaurantId, id)
+      .then(carts.add(restaurantId, id, input)).then(state(restaurantId, id)));
+  }
+
+  @DeleteMapping("/{id}/cart/items/{itemId}")
+  public Mono<ChatState> removeFromCart(@PathVariable UUID id, @PathVariable UUID itemId) {
+    return Tenant.restaurantId().flatMap(restaurantId -> testConversation(restaurantId, id)
+      .then(carts.remove(restaurantId, id, itemId)).then(state(restaurantId, id)));
+  }
+
+  @PutMapping("/{id}/cart/checkout")
+  public Mono<ChatState> checkout(@PathVariable UUID id, @RequestBody ConversationCartService.Checkout input) {
+    return Tenant.restaurantId().flatMap(restaurantId -> testConversation(restaurantId, id)
+      .then(carts.checkout(restaurantId, id, input)).then(state(restaurantId, id)));
+  }
+
+  @PostMapping("/{id}/cart/confirm")
+  public Mono<ChatState> confirm(@PathVariable UUID id) {
+    return Tenant.restaurantId().flatMap(restaurantId -> testConversation(restaurantId, id)
+      .then(carts.confirm(restaurantId, id)).then(state(restaurantId, id)));
+  }
+
+  private Mono<TestConversation> testConversation(UUID restaurantId, UUID conversationId) {
+    return db.sql("SELECT c.id,c.customer_name,c.control_mode FROM conversation c JOIN customer cu ON cu.id=c.customer_id AND cu.restaurante_id=c.restaurante_id "
+        + "WHERE c.id=:id AND c.restaurante_id=:r AND c.external_channel IS NULL AND cu.phone LIKE :phone")
+      .bind("id", conversationId).bind("r", restaurantId).bind("phone", TEST_PHONE_PREFIX + "%")
+      .map((row, metadata) -> new TestConversation(row.get("id", UUID.class), row.get("customer_name", String.class), row.get("control_mode", String.class))).one()
+      .switchIfEmpty(Mono.error(new ApiException(HttpStatus.NOT_FOUND, "RAG_TEST_CONVERSATION_NOT_FOUND", "Conversación de prueba no encontrada")));
+  }
+
+  private Mono<Inbound> insertInbound(UUID restaurantId, TestConversation conversation, String body, UUID actorId) {
+    UUID messageId = UUID.randomUUID();
+    UUID correlationId = UUID.randomUUID();
+    return tx.transactional(
+      db.sql("INSERT INTO conversation_message(id,restaurante_id,conversation_id,author_type,body,correlation_id,agent_status) VALUES(:id,:r,:c,'CUSTOMER',:body,:corr,'PROCESSING')")
+        .bind("id", messageId).bind("r", restaurantId).bind("c", conversation.id()).bind("body", body).bind("corr", correlationId).fetch().rowsUpdated()
+        .then(audit(restaurantId, actorId, "RAG_TEST_MESSAGE", conversation.id(), correlationId)))
+      .thenReturn(new Inbound(messageId, conversation));
+  }
+
+  private Mono<Void> insertAgent(UUID restaurantId, UUID conversationId, String body, UUID actorId) {
+    String safeBody = body.length() > 2000 ? body.substring(0, 2000) : body;
+    UUID correlationId = UUID.randomUUID();
+    return tx.transactional(
+      db.sql("INSERT INTO conversation_message(id,restaurante_id,conversation_id,author_type,body,correlation_id) VALUES(:id,:r,:c,'AGENT',:body,:corr)")
+        .bind("id", UUID.randomUUID()).bind("r", restaurantId).bind("c", conversationId).bind("body", safeBody).bind("corr", correlationId).fetch().rowsUpdated()
+        .then(audit(restaurantId, actorId, "RAG_TEST_REPLY", conversationId, correlationId)))
+      .then();
+  }
+
+  private Mono<Void> mark(UUID messageId, String status, String error) {
+    DatabaseClient.GenericExecuteSpec query = db.sql("UPDATE conversation_message SET agent_status=:status,agent_error=:error WHERE id=:id")
+      .bind("status", status).bind("id", messageId);
+    query = error == null ? query.bindNull("error", String.class) : query.bind("error", error);
+    return query.fetch().rowsUpdated().then();
+  }
+
+  private Mono<Void> audit(UUID restaurantId, UUID actorId, String action, UUID conversationId, UUID correlationId) {
+    return db.sql("INSERT INTO audit_log(id,restaurante_id,actor_user_id,action,entity_type,entity_id,correlation_id) VALUES(:id,:r,:actor,:action,'CONVERSATION',:conversation,:corr)")
+      .bind("id", UUID.randomUUID()).bind("r", restaurantId).bind("actor", actorId).bind("action", action).bind("conversation", conversationId).bind("corr", correlationId).fetch().rowsUpdated().then();
+  }
+
+  private Mono<ChatState> state(UUID restaurantId, UUID conversationId) {
+    return testConversation(restaurantId, conversationId).flatMap(conversation -> db.sql("SELECT id,author_type,body,created_at FROM conversation_message WHERE restaurante_id=:r AND conversation_id=:c ORDER BY created_at,id")
+      .bind("r", restaurantId).bind("c", conversationId)
+      .map((row, metadata) -> new Message(row.get("id", UUID.class), row.get("author_type", String.class), row.get("body", String.class), row.get("created_at", OffsetDateTime.class))).all().collectList()
+      .zipWith(carts.cart(restaurantId, conversationId))
+      .zipWith(carts.catalog(restaurantId))
+      .map(values -> new ChatState(conversation.id(), conversation.controlMode(), values.getT1().getT1(), values.getT1().getT2(), values.getT2())));
+  }
+
+  private static String errorCode(Throwable error) {
+    return error instanceof ApiException api ? api.code() : error.getClass().getSimpleName();
+  }
+}

@@ -52,6 +52,8 @@ public class CrmController {
   public record ConversationSummary(UUID id, UUID customerId, String customerName, String phone, String controlMode, boolean awaitingReply, String lastAuthor, String lastMessage,
                                     OffsetDateTime lastMessageAt, HandoffInfo handoff) {}
   public record Page(List<ConversationSummary> items, int page, int size, long total) {}
+  /** Contadores reales para la bandeja; "resueltas" no se limita por fecha porque la tabla no guarda fecha de resolución. */
+  public record Metrics(long requiresAttention, long attendedByAi, long humanControl, long resolvedHandoffs) {}
   public record Message(UUID id, String authorType, String authorEmail, String body, OffsetDateTime createdAt) {}
   public record Customer(UUID id, String name, String phone, OffsetDateTime since, CustomerHistory history) {}
   public record ConversationDetail(ConversationSummary conversation, boolean canReply, List<Message> messages, Customer customer) {}
@@ -66,8 +68,11 @@ public class CrmController {
     switch (tab.trim().toUpperCase()) {
       case "PENDING" -> where.append(" AND l.author_type='CUSTOMER'");
       case "HUMAN" -> where.append(" AND c.control_mode='HUMAN'");
+      case "MINE" -> { where.append(" AND c.control_mode='HUMAN' AND h.assigned_user_id=:userId"); binds.put("userId", user.id()); }
+      case "AI" -> where.append(" AND c.control_mode='AGENT' AND l.author_type='AGENT'");
+      case "RESOLVED" -> where.append(" AND h.status='RESOLVED'");
       case "ALL" -> { }
-      default -> throw new ApiException(HttpStatus.BAD_REQUEST, "FILTER_INVALID", "Pestaña no reconocida: PENDING, HUMAN o ALL");
+      default -> throw new ApiException(HttpStatus.BAD_REQUEST, "FILTER_INVALID", "Pestaña no reconocida");
     }
     if (q != null && !q.isBlank()) {
       String text = q.trim();
@@ -88,6 +93,16 @@ public class CrmController {
         .bind("limit", size).bind("offset", (long) page * size).map((row, m) -> summary(row, user.id())).all().collectList();
       return Mono.zip(items, total).map(values -> new Page(values.getT1(), page, size, values.getT2()));
     });
+  }
+
+  @GetMapping("/metrics")
+  public Mono<Metrics> metrics() {
+    String sql = "SELECT count(*) FILTER (WHERE last_author='CUSTOMER') attention, "
+      + "count(*) FILTER (WHERE control_mode='AGENT' AND last_author='AGENT') ai, "
+      + "count(*) FILTER (WHERE control_mode='HUMAN') human, "
+      + "count(*) FILTER (WHERE handoff_status='RESOLVED') resolved FROM (" + BASE + ") crm";
+    return Tenant.restaurantId().flatMap(r -> db.sql(sql).bind("r", r).map((row, m) -> new Metrics(
+      count(row, "attention"), count(row, "ai"), count(row, "human"), count(row, "resolved"))).one());
   }
 
   @GetMapping("/{id}")
@@ -167,6 +182,11 @@ public class CrmController {
     spec = spec.bind("r", r);
     for (var entry : binds.entrySet()) spec = spec.bind(entry.getKey(), entry.getValue());
     return spec;
+  }
+
+  private static long count(io.r2dbc.spi.Row row, String column) {
+    Long value = row.get(column, Long.class);
+    return value == null ? 0L : value;
   }
 
   private static ApiException notFound() { return new ApiException(HttpStatus.NOT_FOUND, "CONVERSATION_NOT_FOUND", "Conversación no encontrada"); }

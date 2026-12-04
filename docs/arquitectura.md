@@ -7,11 +7,12 @@ El sistema es un monolito modular con React/Vite como panel y Spring WebFlux/R2D
 | Módulo | Responsabilidad actual | Límite |
 |---|---|---|
 | `administracion` | identidad, roles, configuración del restaurante, horarios, zonas, pausa y resumen compartido | obtiene el plato más vendido mediante el contrato interno de `pedidos-disponibilidad`, no consulta `order_unit` directamente |
-| `menu-rag` | categorías, platos, variantes y opciones configurables | RAG queda como contrato futuro, sin índice ni modelo |
+| `menu-rag` | recuperación textual por restaurante sobre categorías, platos, variantes, ingredientes y extras | máximo cinco hechos verificables; precio y disponibilidad se leen de las tablas vigentes, sin embeddings en este corte |
 | `pedidos-disponibilidad` | disponibilidad y movimientos; lectura y transición manual idempotente de pedidos sintéticos | creación, reserva y vencimiento de pedidos quedan pendientes de ADR-001 |
 | `pagos-notificaciones` | lectura de pagos sintéticos | confirmación manual pendiente de ADR-001 |
 | `intervencion-humana` | lectura, toma y liberación de conversaciones derivadas | no llama a agente |
-| `whatsapp` y `conversacion-agente` | contratos reservados para la siguiente etapa | sin adaptador, webhook ni LLM |
+| `whatsapp` | desafío y firma del webhook, traducción de payloads, deduplicación y envío por Cloud API | solo texto; número real, estados de entrega, adjuntos y plantillas pendientes |
+| `conversacion-agente` | contexto reciente, recuperación del menú y generación mediante Responses API compatible; Groq Free en pruebas y OpenAI configurable para producción | solo consultas; no recibe funciones para crear pedidos, reservas o pagos |
 
 Los paquetes son límites de módulo y los controladores son adaptadores HTTP del primer incremento. Las consultas R2DBC siempre incluyen el restaurante autenticado. Las transiciones manuales de pedidos sintéticos están trazadas e idempotentes; el siguiente incremento extraerá los casos de uso complejos a servicios de dominio antes de habilitar creación, reservas y vencimientos. Flyway usa JDBC únicamente durante el arranque para aplicar migraciones; las rutas WebFlux no usan JDBC ni `block()`.
 
@@ -19,6 +20,6 @@ Los paquetes son límites de módulo y los controladores son adaptadores HTTP de
 
 Las tablas dependientes incluyen `restaurante_id`. Cada consulta y actualización filtra por ese valor. Las claves únicas y foráneas compuestas refuerzan que una variante, plato, movimiento, pedido o conversación pertenezcan al mismo restaurante. Los datos semilla contienen dos restaurantes ficticios.
 
-## Integraciones reservadas
+## Integraciones externas
 
-`whatsapp`, `conversacion-agente` y RAG se conectarán mediante contratos internos documentados. No se implementan en esta etapa. El adaptador futuro debe deduplicar el identificador externo, validar firma y usar `correlation_id`.
+`whatsapp`, `conversacion-agente` y `menu-rag` se conectan mediante contratos internos reactivos. El webhook resuelve el restaurante por el número receptor, valida la firma de Meta y deduplica `external_message_id`; el agente recibe hechos ya aislados y no escribe reglas de negocio. Las claves de Meta y del proveedor de IA existen únicamente como variables de entorno. `LLM_PROVIDER` selecciona Groq u OpenAI sin alterar el puerto interno. La asociación del número de prueba puede venir del entorno y `whatsapp_channel` deja preparada la asociación persistente para producción.

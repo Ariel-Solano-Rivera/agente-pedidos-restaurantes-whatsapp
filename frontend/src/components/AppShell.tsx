@@ -1,27 +1,34 @@
-import { ReactNode, useEffect, useRef, useState } from 'react';
+import { MouseEvent, ReactNode, useEffect, useRef, useState } from 'react';
 import { Icon, IconName } from '../design/Icon';
 import { User } from '../shared/api';
 import { ThemeContext, ThemePreference, useThemePreference } from '../shared/theme';
+import { pathForView } from '../shared/routes';
 import './AppShell.css';
 
-export type View = 'inicio' | 'dashboard' | 'pedidos' | 'cocina' | 'operacion' | 'crm' | 'derivaciones' | 'pagos' | 'menu' | 'catalogo' | 'configuracion';
+export type View = 'inicio' | 'dashboard' | 'pedidos' | 'cocina' | 'operacion' | 'crm' | 'derivaciones' | 'pagos' | 'menu' | 'catalogo' | 'configuracion' | 'usuarios' | 'pruebas-rag' | 'negocios' | 'plataforma-dashboard' | 'plataforma-pagos';
 type NavItem = { id: View; label: string; icon: IconName; roles?: string[] };
 
 /** `roles` solo oculta secciones que el backend negaría con 403; la autorización sigue en el backend. */
+const homeItem: NavItem = { id: 'inicio', label: 'Inicio', icon: 'home', roles: ['ROLE_ADMIN', 'ROLE_CAJA', 'ROLE_COCINA'] };
 const groups: Array<{ label: string; items: NavItem[] }> = [
-  { label: 'Operación', items: [{ id: 'inicio', label: 'Inicio', icon: 'home' }, { id: 'pedidos', label: 'Pedidos', icon: 'receipt' }, { id: 'cocina', label: 'Cocina', icon: 'flame' }, { id: 'operacion', label: 'Operación diaria', icon: 'calendar', roles: ['ROLE_ADMIN', 'ROLE_CAJA'] }, { id: 'crm', label: 'CRM', icon: 'chat', roles: ['ROLE_ADMIN', 'ROLE_CAJA'] }, { id: 'derivaciones', label: 'Derivaciones', icon: 'alert', roles: ['ROLE_ADMIN', 'ROLE_CAJA'] }, { id: 'pagos', label: 'Pagos', icon: 'wallet', roles: ['ROLE_ADMIN', 'ROLE_CAJA'] }] },
-  // Administrador: Dashboard; Finanzas y Usuarios se añaden con sus páginas (bloques G y F).
-  { label: 'Administrador', items: [{ id: 'dashboard', label: 'Dashboard', icon: 'chart', roles: ['ROLE_ADMIN'] }] },
+  { label: 'Plataforma', items: [{ id: 'plataforma-dashboard', label: 'Dashboard', icon: 'chart', roles: ['ROLE_PLATFORM_ADMIN'] }, { id: 'negocios', label: 'Negocios', icon: 'bag', roles: ['ROLE_PLATFORM_ADMIN'] }, { id: 'plataforma-pagos', label: 'Pagos mensuales', icon: 'wallet', roles: ['ROLE_PLATFORM_ADMIN'] }] },
+  { label: 'Operación', items: [{ id: 'pedidos', label: 'Pedidos', icon: 'receipt' }, { id: 'cocina', label: 'Cocina', icon: 'flame' }, { id: 'operacion', label: 'Operación diaria', icon: 'calendar', roles: ['ROLE_ADMIN', 'ROLE_CAJA'] }, { id: 'pagos', label: 'Pagos', icon: 'wallet', roles: ['ROLE_ADMIN', 'ROLE_CAJA'] }] },
+  { label: 'CRM', items: [{ id: 'crm', label: 'Mensajes', icon: 'chat', roles: ['ROLE_ADMIN', 'ROLE_CAJA'] }, { id: 'derivaciones', label: 'Derivaciones', icon: 'alert', roles: ['ROLE_ADMIN', 'ROLE_CAJA'] }] },
   { label: 'Carta', items: [{ id: 'menu', label: 'Menú', icon: 'book' }, { id: 'catalogo', label: 'Catálogo', icon: 'tag' }] },
-  { label: 'Ajustes', items: [{ id: 'configuracion', label: 'Configuración', icon: 'sliders', roles: ['ROLE_ADMIN'] }] },
+  { label: 'Administrador', items: [{ id: 'dashboard', label: 'Dashboard', icon: 'chart', roles: ['ROLE_ADMIN'] }, { id: 'usuarios', label: 'Usuarios', icon: 'user', roles: ['ROLE_ADMIN'] }, { id: 'pruebas-rag', label: 'Pruebas RAG', icon: 'chat', roles: ['ROLE_ADMIN'] }, { id: 'configuracion', label: 'Configuración', icon: 'sliders', roles: ['ROLE_ADMIN'] }] },
 ];
-const roleLabels: Record<string, string> = { ROLE_ADMIN: 'Administración', ROLE_CAJA: 'Caja', ROLE_COCINA: 'Cocina' };
+const roleLabels: Record<string, string> = { ROLE_PLATFORM_ADMIN: 'Plataforma', ROLE_ADMIN: 'Administración', ROLE_CAJA: 'Caja', ROLE_COCINA: 'Cocina' };
 const themes: Array<{ id: ThemePreference; label: string; icon: IconName }> = [{ id: 'light', label: 'Claro', icon: 'sun' }, { id: 'dark', label: 'Oscuro', icon: 'moon' }];
 const collapsedKey = (email: string) => `restaurant.nav.collapsed.${email.toLowerCase()}`;
 
-export const viewLabel = (view: View) => groups.flatMap(group => group.items).find(item => item.id === view)?.label ?? '';
+const navItems = [homeItem, ...groups.flatMap(group => group.items)];
+
+export const viewLabel = (view: View) => navItems.find(item => item.id === view)?.label ?? '';
 export const canSee = (user: User, view: View) => {
-  const item = groups.flatMap(group => group.items).find(entry => entry.id === view);
+  // La plataforma no es un restaurante: aunque una entrada tenant no declare roles,
+  // esta identidad solo puede abrir los módulos globales de plataforma.
+  if (user.roles.includes('ROLE_PLATFORM_ADMIN')) return view === 'plataforma-dashboard' || view === 'negocios' || view === 'plataforma-pagos';
+  const item = navItems.find(entry => entry.id === view);
   return Boolean(item && (!item.roles || item.roles.some(role => user.roles.includes(role))));
 };
 
@@ -45,7 +52,17 @@ function useCollapsedGroups(user: User) {
 }
 
 function Navigation({ user, view, onSelect, variant, collapsed, onToggle }: { user: User; view: View; onSelect: (view: View) => void; variant: 'side' | 'sheet'; collapsed: string[]; onToggle: (label: string) => void }) {
+  function selectLink(event: MouseEvent<HTMLAnchorElement>, next: View) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onSelect(next);
+  }
   return <nav className={`shell-nav shell-nav--${variant}`} aria-label="Secciones principales">
+    {canSee(user, homeItem.id) && <ul className="shell-nav__home"><li>
+      <a href={pathForView(homeItem.id)} className="shell-nav__item" aria-current={view === homeItem.id ? 'page' : undefined} onClick={event => selectLink(event, homeItem.id)}>
+        <Icon name={homeItem.icon} size={variant === 'sheet' ? 24 : 20} /><span>{homeItem.label}</span>
+      </a>
+    </li></ul>}
     {visibleGroups(user).map(group => {
       const open = !collapsed.includes(group.label);
       const listId = `nav-${variant}-${group.label.toLowerCase().normalize('NFD').replace(/[^a-z]/g, '')}`;
@@ -54,9 +71,9 @@ function Navigation({ user, view, onSelect, variant, collapsed, onToggle }: { us
           <span>{group.label}</span><Icon name="chevronDown" size={16} className="shell-nav__chevron" />
         </button>
         <ul id={listId} hidden={!open}>{group.items.map(item => <li key={item.id}>
-          <button type="button" className="shell-nav__item" aria-current={view === item.id ? 'page' : undefined} onClick={() => onSelect(item.id)}>
+          <a href={pathForView(item.id)} className="shell-nav__item" aria-current={view === item.id ? 'page' : undefined} onClick={event => selectLink(event, item.id)}>
             <Icon name={item.icon} size={variant === 'sheet' ? 24 : 20} /><span>{item.label}</span>
-          </button>
+          </a>
         </li>)}</ul>
       </div>;
     })}
@@ -87,6 +104,7 @@ export function AppShell({ user, logoUrl, view, onViewChange, onLogout, children
   const sheet = useRef<HTMLDialogElement>(null);
   const main = useRef<HTMLElement>(null);
   const logo = logoUrl || '/tesis-logo.png';
+  const platform = user.roles.includes('ROLE_PLATFORM_ADMIN');
 
   function select(next: View) {
     sheet.current?.close();
@@ -99,7 +117,7 @@ export function AppShell({ user, logoUrl, view, onViewChange, onLogout, children
     <a className="shell-skip" href="#contenido">Saltar al contenido</a>
 
     <aside className="shell-side" aria-label="Navegación">
-      <div className="shell-brand"><img src={logo} alt="" /><span>Panel del<br />restaurante</span></div>
+      <div className="shell-brand"><img src={logo} alt="" /><span>{platform ? <>Administración<br />de plataforma</> : <>Panel del<br />restaurante</>}</span></div>
       <Navigation user={user} view={view} onSelect={select} variant="side" collapsed={collapsed} onToggle={toggle} />
       <div className="shell-side__footer">
         <ThemeControl preference={preference} onChange={setPreference} />
@@ -115,7 +133,7 @@ export function AppShell({ user, logoUrl, view, onViewChange, onLogout, children
 
     <dialog ref={sheet} className="shell-sheet" aria-label="Menú">
       <div className="shell-sheet__head">
-        <div className="shell-brand"><img src={logo} alt="" /><span>Panel del restaurante</span></div>
+        <div className="shell-brand"><img src={logo} alt="" /><span>{platform ? 'Administración de plataforma' : 'Panel del restaurante'}</span></div>
         <button type="button" className="ds-btn ds-btn--secondary" onClick={() => sheet.current?.close()}><Icon name="close" />Cerrar</button>
       </div>
       <Navigation user={user} view={view} onSelect={select} variant="sheet" collapsed={collapsed} onToggle={toggle} />

@@ -19,7 +19,8 @@ Permite a ADMIN o CAJA consultar, tomar y liberar derivaciones, y mantiene `conv
 ## Validaciones y efectos de estado
 
 - Tomar y liberar actualizan la derivación y la conversación dentro de una transacción reactiva. La condición del `UPDATE … RETURNING` evita que dos personas tomen la misma derivación.
-- El agente futuro debe respetar `control_mode` y no responder bajo control humano.
+- El agente de consulta respeta `control_mode` y no responde bajo control humano; el webhook guarda el mensaje entrante como `SKIPPED`.
+- Si el agente ofrece consultar con una persona una personalización no verificada, una aceptación explícita del cliente crea o reutiliza una derivación `OPEN` mediante `ConversationResponseService.handoff` y cambia el control a `HUMAN` en Pruebas RAG y WhatsApp. Un «sí» aislado sin esa oferta previa no deriva.
 
 ## Aislamiento, trazabilidad e idempotencia
 
@@ -29,8 +30,9 @@ Permite a ADMIN o CAJA consultar, tomar y liberar derivaciones, y mantiene `conv
 ## Pruebas
 
 - `CrmIntegrationTest`: toma repetida por el dueño, toma rechazada para otra persona, liberación ajena rechazada, auditoría y aislamiento entre restaurantes.
+- `RagTestChatIntegrationTest.acceptingAnOfferedCustomizationConsultationOpensHumanHandoff` verifica la transición de la conversación y una derivación `OPEN` tras aceptar la oferta del agente.
 
 ## TBD / exclusiones
 
-- Creación automática por WhatsApp/agente, reasignación, prioridad y SLA.
+- El webhook ya crea una derivación automática para alergias y contenido no textual. Reasignación, prioridad, SLA y más motivos automáticos quedan pendientes.
 - **TBD:** ¿liberar debe resolver la derivación o devolverla a `OPEN`? Hoy la resuelve.

@@ -111,11 +111,12 @@ export function MenuPage({ auth, user }: { auth: string; user: User }) {
               <thead><tr><th scope="col">Plato</th><th scope="col">Categoría</th><th scope="col" className="is-num">Precio</th><th scope="col">Opciones</th><th scope="col">Disponible</th><th scope="col">Visible</th>{admin && <th scope="col"><span className="ds-sr-only">Acciones</span></th>}</tr></thead>
               <tbody>{visible.map(dish => {
                 const prices = dish.variants.map(variant => variant.price); const min = prices.length ? Math.min(...prices) : null;
+                const removableCount = dish.removableIngredients.filter(option => option.removable === true).length;
                 return <tr key={dish.id} aria-busy={busy === dish.id} data-inactive={!dish.active}>
                   <td data-label="Plato"><div className="mn-dish"><span className="mn-thumb"><DishImage dish={dish} auth={auth} /></span><span className="mn-dish__text"><b>{dish.name}</b><span>{dish.description}</span></span></div></td>
                   <td data-label="Categoría">{dish.category}</td>
                   <td data-label="Precio" className="is-num">{min === null ? '—' : <>{prices.length > 1 && <span className="mn-from">desde </span>}{money(min)}</>}{prices.length > 1 && <span className="mn-sub">{prices.length} presentaciones</span>}</td>
-                  <td data-label="Opciones"><span className="mn-opts">{dish.extras.length ? `${dish.extras.length} ${dish.extras.length === 1 ? 'extra' : 'extras'}` : 'Sin extras'}{dish.removableIngredients.length > 0 && ` · ${dish.removableIngredients.length} retirable${dish.removableIngredients.length === 1 ? '' : 's'}`}</span></td>
+                  <td data-label="Opciones"><span className="mn-opts">{dish.extras.length ? `${dish.extras.length} ${dish.extras.length === 1 ? 'extra' : 'extras'}` : 'Sin extras'}{removableCount > 0 && ` · ${removableCount} retirable${removableCount === 1 ? '' : 's'}`}</span></td>
                   <td data-label="Disponible">
                     {canToggle ? <label className="ds-switch mn-switch"><input type="checkbox" role="switch" checked={dish.available} disabled={busy === dish.id} onChange={() => void toggleSoldOut(dish)} aria-label={`${dish.name}: ${dish.available ? 'disponible; marcar como agotado' : 'agotado; marcar como disponible'}`} />
                       <span className="mn-state" data-available={dish.available}>{dish.available ? 'Disponible' : 'Agotado'}</span></label>

@@ -81,6 +81,7 @@ Reglas de maquetación: los hijos de grid o flex que contienen tablas o textos l
 
 - Tipografía: **Geist** para títulos, texto y cifras, y **Geist Mono** solo para el número de pedido `PED-XXXXXXXX`, porque distingue 0/O y 1/l (52 KB en total). Se descartaron Bricolage Grotesque + Inter (más peso, dos familias) e IBM Plex Sans (más ancha).
 - Tema: claro como base. Cada persona elige **Claro u Oscuro** («Sistema» se retiró en la segunda ronda, bloque A; un valor guardado «system» se lee como Claro); por defecto es Claro para ADMIN y CAJA, y Oscuro para COCINA (paleta inspirada en la referencia `cocina-02`). El shell pone `data-theme="light"` o `"dark"` en `<html>`. La preferencia se guarda solo en el navegador (`localStorage`, con `try/catch`); no se envía al backend. Implementado en `src/shared/theme.ts` (etapa 1).
+- Sidebar: usa `--brand-primary` como superficie completa en escritorio y tableta. El color de contenido se deriva del aviso de contraste del backend: blanco cuando la marca cumple AA contra blanco y tinta oscura cuando no lo cumple. Cabecera y pie quedan fuera del área desplazable; la barra central tiene desplazamiento propio y scrollbar teñida con el color de contenido.
 - Dispositivos: menú lateral en pantallas grandes y menú desplegable de pantalla completa en móvil (se construye en la etapa 1).
 
 ## Validaciones y errores

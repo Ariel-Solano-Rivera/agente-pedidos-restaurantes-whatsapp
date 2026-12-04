@@ -24,6 +24,7 @@ public abstract class IntegrationTest {
   protected static final String CAJA = "caja@marazul.test";
   protected static final String COCINA = "cocina@marazul.test";
   protected static final String OTHER_ADMIN = "admin@sierraverde.test";
+  protected static final String PLATFORM = "platform@tesis.test";
 
   static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
 

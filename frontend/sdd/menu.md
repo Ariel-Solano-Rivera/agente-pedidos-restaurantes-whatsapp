@@ -28,6 +28,7 @@ Tabla de los platos del restaurante con búsqueda, filtros como menús desplegab
 - Interruptor: apagarlo marca el plato como agotado (todas sus variantes); encenderlo quita la marca. Si el plato sigue sin unidades libres, el aviso dice que ajuste la cantidad en Operación. El cambio queda auditado.
 - Eliminar pide confirmación en un `<dialog>` que explica qué se borra y que los pedidos anteriores conservan su copia.
 - Formularios de crear y editar: diálogo `ds-modal ds-form-dialog` con categoría, nombre, descripción, presentación, precio, ingredientes retirables, extras con recargo y foto (PNG, JPEG o WebP hasta 2 MB, con vista previa; el pie indica «se guarda como WebP»: el servidor convierte y guarda solo WebP, bloque D).
+- El editor carga en «Ingredientes que se pueden retirar» solo opciones con `removable=true`; el contador de la tabla aplica el mismo filtro. Las filas no habilitadas nunca se presentan como retirables.
 - Avisos de éxito o error con icono (6 s).
 - Responsivo:
   - por debajo de 1100 px se oculta la columna Opciones, y por debajo de 900 px también Categoría;
