@@ -1,6 +1,6 @@
 # Plataforma administrativa — tesis
 
-Prototipo de tesis con panel administrativo, API reactiva, PostgreSQL y un primer bot de consulta para WhatsApp Business. El bot usa datos ficticios de Mar Azul, recupera el menú con RAG textual y redacta mediante Groq Free durante las pruebas; OpenAI queda como proveedor configurable para producción.
+Prototipo de tesis con panel administrativo, API reactiva, PostgreSQL y un primer bot de consulta para WhatsApp Business. El bot usa datos ficticios de Mar Azul, recupera el menú con RAG textual y redacta mediante OpenAI; Groq queda como alternativa gratuita al cambiar solo `LLM_PROVIDER`.
 
 ## Arranque
 
@@ -30,9 +30,9 @@ El repositorio no contiene secretos. Después de copiar `.env.example` a `.env`,
 - `WHATSAPP_VERIFY_TOKEN`, `META_APP_SECRET` y `WHATSAPP_ACCESS_TOKEN`;
 - los IDs del número y de la cuenta de WhatsApp Business de prueba;
 - `WHATSAPP_RESTAURANT_ID=11111111-1111-1111-1111-111111111111` para Mar Azul;
-- `GROQ_API_KEY`; el proveedor de pruebas es `groq` y el modelo inicial es `qwen/qwen3.8-27b`.
+- `OPENAI_API_KEY`; el proveedor por defecto es `openai` con `gpt-6-luna`. Para la alternativa gratuita, `LLM_PROVIDER=groq` y `GROQ_API_KEY`, con `openai/gpt-oss-120b`.
 
-Sin esos valores el panel y la API administrativa arrancan normalmente; el callback no puede verificarse y el agente devuelve `LLM_NOT_CONFIGURED` solo si se intenta procesar un mensaje. Para una prueba local, exponer `http://localhost:8080` mediante un túnel HTTPS y registrar `<URL>/webhooks/whatsapp` como callback de Meta. Nunca pegar las claves en documentación, commits o conversaciones. El salto futuro usa `LLM_PROVIDER=openai` y `OPENAI_API_KEY` sin cambiar los contratos del agente.
+Sin esos valores el panel y la API administrativa arrancan normalmente; el callback no puede verificarse y el agente devuelve `LLM_NOT_CONFIGURED` solo si se intenta procesar un mensaje. Para una prueba local, exponer `http://localhost:8080` mediante un túnel HTTPS y registrar `<URL>/webhooks/whatsapp` como callback de Meta. Nunca pegar las claves en documentación, commits o conversaciones. Cambiar entre `LLM_PROVIDER=openai` y `LLM_PROVIDER=groq` no altera los contratos del agente.
 
 ## Operativo hoy
 

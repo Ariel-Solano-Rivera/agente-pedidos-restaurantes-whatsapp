@@ -116,11 +116,18 @@ class CloudLanguageModelAdapterTest {
   }
 
   private static LanguageModelProperties properties(String provider, String groqKey, String openAiKey) {
+    return properties(provider, groqKey, openAiKey, "low", null);
+  }
+
+  private static LanguageModelProperties properties(String provider, String groqKey, String openAiKey,
+      String effort, Double temperature) {
     return new LanguageModelProperties(
         provider,
-        350,
+        1200,
+        effort,
+        temperature,
         groqKey,
-        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-120b",
         "https://api.groq.com/openai/v1/",
         openAiKey,
         "gpt-6-luna",

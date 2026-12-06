@@ -413,13 +413,20 @@ class RagTestChatIntegrationTest extends IntegrationTest {
     var conversation = as(ADMIN).post().uri("/api/v1/admin/rag-test/conversations").exchange()
       .expectStatus().isCreated().expectBody(RagTestChatController.ChatState.class).returnResult().getResponseBody();
     assertThat(conversation).isNotNull();
-    when(languageModel.reply(any())).thenReturn(Mono.just("Correcto, solo tenemos Encebollado clásico y Limonada disponibles ahora. ¿Cuál te gustaría?"));
+    // Otras clases crean platos vendibles en la base compartida: la respuesta simulada nombra todos los disponibles.
+    var availableDishes = conversation.menu().stream()
+      .filter(dish -> dish.variants().stream().anyMatch(ConversationCartService.CatalogVariant::available))
+      .map(ConversationCartService.CatalogDish::name).toList();
+    long availableVariants = conversation.menu().stream().flatMap(dish -> dish.variants().stream())
+      .filter(ConversationCartService.CatalogVariant::available).count();
+    when(languageModel.reply(any())).thenReturn(Mono.just("Correcto, ahora tenemos " + String.join(", ", availableDishes) + ". ¿Cuál te gustaría?"));
     var answer = send(conversation.id(), "solo tiene eso disponible");
     assertThat(answer.messages().getLast().body()).contains("Encebollado clásico", "Limonada");
     ArgumentCaptor<AgentContext> context = ArgumentCaptor.forClass(AgentContext.class);
     verify(languageModel).reply(context.capture());
     assertThat(context.getValue().toolResult().type()).isEqualTo("MENU_AVAILABILITY");
-    assertThat(context.getValue().toolResult().data()).containsEntry("completeCatalog", true).containsEntry("availableCount", 2);
+    assertThat(context.getValue().toolResult().data()).containsEntry("completeCatalog", true)
+      .containsEntry("availableCount", (int) availableVariants);
   }
 
   @Test

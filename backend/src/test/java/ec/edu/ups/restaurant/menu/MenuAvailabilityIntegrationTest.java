@@ -28,7 +28,13 @@ class MenuAvailabilityIntegrationTest extends IntegrationTest {
     assertThat(dish(CAJA, ENCEBOLLADO).get("available")).isEqualTo(true);
     as(CAJA).post().uri("/api/v1/availability/adjustments").header("Idempotency-Key", key())
       .bodyValue(Map.of("variantId", LIMONADA_VASO, "delta", -30, "reason", "Venta presencial ficticia")).exchange().expectStatus().isOk();
-    assertThat(dish(CAJA, LIMONADA).get("available")).isEqualTo(false);
+    try {
+      assertThat(dish(CAJA, LIMONADA).get("available")).isEqualTo(false);
+    } finally {
+      // La base de Testcontainers se comparte entre clases: se repone el stock para no agotar la limonada en otras pruebas.
+      as(CAJA).post().uri("/api/v1/availability/adjustments").header("Idempotency-Key", key())
+        .bodyValue(Map.of("variantId", LIMONADA_VASO, "delta", 30, "reason", "Reposición ficticia")).exchange().expectStatus().isOk();
+    }
   }
 
   @Test

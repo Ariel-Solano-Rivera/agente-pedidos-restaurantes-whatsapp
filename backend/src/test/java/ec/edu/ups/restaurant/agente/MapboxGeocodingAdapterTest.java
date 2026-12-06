@@ -15,7 +15,7 @@ class MapboxGeocodingAdapterTest {
   void acceptsPreciseAddressAndKeepsTheRequestInEcuador() {
     var builder = WebClient.builder().exchangeFunction(request -> {
       assertThat(request.url().getPath()).isEqualTo("/search/geocode/v6/forward");
-      assertThat(request.url().getQuery()).contains("country=EC", "types=address%2Cstreet", "autocomplete=false");
+      assertThat(request.url().getQuery()).contains("country=EC", "types=address,street", "autocomplete=false");
       return Mono.just(ClientResponse.create(HttpStatus.OK).header("Content-Type", "application/json")
         .body("{\"features\":[{\"properties\":{\"feature_type\":\"address\",\"match_code\":{\"confidence\":\"high\"},\"coordinates\":{\"latitude\":-2.9,\"longitude\":-79.0}}}]}").build());
     });

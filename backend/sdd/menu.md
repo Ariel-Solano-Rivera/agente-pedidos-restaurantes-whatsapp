@@ -30,7 +30,7 @@ Consulta categorías y platos del restaurante, y permite a ADMIN crear un plato 
 
 ## Pruebas
 
-- `MenuAvailabilityIntegrationTest` (Testcontainers): plato con stock disponible y agotado al llegar a cero tras un ajuste; plato nuevo sin cantidad controlada disponible hasta marcarse agotado; Sierra Verde no ve el menú de Mar Azul.
+- `MenuAvailabilityIntegrationTest` (Testcontainers): plato con stock disponible y agotado al llegar a cero tras un ajuste, que luego repone el stock porque la base de pruebas es compartida; plato nuevo sin cantidad controlada disponible hasta marcarse agotado; Sierra Verde no ve el menú de Mar Azul.
 - Consulta autenticada de platos desde `scripts/smoke.ps1`.
 
 ## TBD / exclusiones

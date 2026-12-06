@@ -6,17 +6,22 @@ Interpreta la intención del mensaje y construye respuestas breves para WhatsApp
 
 ## Fuente y dependencias
 
-- Código: `agente/ConversationIntentService`, `ConversationAgentService`, `ConversationResponseService`, `MenuQuestionIntent`, `LanguageModelPort`, `CloudLanguageModelAdapter` y `LanguageModelProperties`.
+- Código: `agente/ConversationIntentService`, `ConversationAgentService`, `ConversationResponseService`, `MenuQuestionIntent`, `LanguageModelPort`, `CloudLanguageModelAdapter`, `ToolCallingCodec`, `LanguageModelProperties` y `AgentProperties`.
 - Datos: últimos 12 mensajes de la conversación, nombre del restaurante, operación y resultados de `menu-rag`.
-- Servicio externo de pruebas: Groq Responses API compatible mediante `WebClient`, sin llamadas bloqueantes. OpenAI usa el mismo puerto y queda configurable para producción.
+- Servicio externo: OpenAI es el proveedor principal y Groq la alternativa gratuita, ambos mediante `WebClient`, sin llamadas bloqueantes ni Spring AI. `reply` e `interpret` siguen usando la ruta `/responses` hasta que el ciclo con funciones los reemplace.
 
 ## Contratos y permisos
 
 - Contrato interno `LanguageModelPort.interpret(IntentContext)` devuelve una decisión estructurada `QUERY|ADD|EDIT|REPLACE|REMOVE|CHECKOUT|CONFIRM|CLARIFY` con elementos y datos opcionales, o una lista `actions` cuando el mensaje contiene varias indicaciones. `LanguageModelPort.reply(AgentContext)` devuelve `Mono<String>` para consultas y para redactar el resultado verificado de varias acciones.
 - `AgentContext` incluye restaurante, cliente, mensaje actual, historial reciente, hechos recuperados, estado operativo y, cuando corresponde, un `ToolResult` con tipo y campos de dominio verificables. El adaptador serializa ese resultado como JSON dentro del contexto para que la IA redacte; la herramienta no devuelve una frase final.
 - La serialización convierte el árbol JSON a texto antes de añadirlo al prompt; se evita un `ClassCastException` que impedía enviar mensajes con `ToolResult` en los dos canales.
-- `LLM_PROVIDER=groq|openai` selecciona el proveedor sin cambiar el contrato. En pruebas usa Groq con `qwen/qwen3.8-27b`; el salto futuro usa OpenAI y su modelo configurable.
+- `LLM_PROVIDER=openai|groq` selecciona el proveedor sin cambiar el contrato; el valor por defecto es `openai` con `gpt-6-luna`, y Groq usa `openai/gpt-oss-120b`.
+- **Llamadas a funciones (paso a, aún sin ciclo conectado):** `LanguageModelPort.next(ModelRequest)` devuelve un `ModelTurn` con texto final o llamadas `ToolCall(callId, name, arguments)`, el uso de tokens (entrada, entrada en caché, salida y razonamiento), una marca `incomplete` y la salida opaca `ModelOutput` que debe reenviarse en la vuelta siguiente. `ModelRequest` lleva `correlation_id`, guía, funciones con esquema JSON estricto, el historial del turno (`UserInput`, `ModelOutput`, `ToolOutput`) y si se permiten funciones. El restaurante y la conversación nunca forman parte de los argumentos.
+- **OpenAI** usa `POST /responses` sin estado: `store=false`, sin `previous_response_id`, funciones planas con `strict=true`, `parallel_tool_calls=false`, `tool_choice` `auto` o `none`, `max_output_tokens` y `reasoning.effort`. Reenvía sin cambios todos los elementos de salida, incluido el razonamiento con `encrypted_content`, antes de cada `function_call_output`. `status=incomplete` marca el turno como incompleto.
+- **Groq** usa `POST /chat/completions` porque su Responses API no documenta la forma de las llamadas: funciones anidadas en `function` sin `strict`, `parallel_tool_calls=false`, `max_completion_tokens` y `reasoning_effort` solo si vale `low`, `medium` o `high`. Reenvía el mensaje del asistente con `tool_calls` y sin el campo `reasoning`, seguido de mensajes `tool` con `tool_call_id` y `name`. `finish_reason=length` marca el turno como incompleto.
+- `temperature` solo se envía si `LLM_TEMPERATURE` tiene valor entre 0 y 2, porque la página de `gpt-6-luna` no la documenta. `LLM_MAX_OUTPUT_TOKENS` vale 1200 por defecto con tope 4096 e incluye los tokens de razonamiento. `AGENT_MAX_ROUNDS=6` y `AGENT_MAX_TOOL_CALLS=8` quedan configurados para el ciclo.
 - La clave seleccionada puede quedar vacía: el backend arranca normalmente y solo una invocación del agente devuelve `LLM_NOT_CONFIGURED`. Fallos o respuestas vacías se normalizan como `LLM_REQUEST_FAILED` y `LLM_RESPONSE_INVALID`.
+- En `next`, un HTTP 429 espera `retry-after` (2 s si falta) y reintenta una sola vez si la espera no supera 10 s; si persiste devuelve `LLM_RATE_LIMITED` (503). Un 429 por saldo o límite de gasto (`insufficient_quota`, `credit_balance_exhausted` o un código `*_limit_exceeded`) devuelve `LLM_QUOTA_EXCEEDED` sin reintentar. Otro estado o 60 s sin respuesta devuelven `LLM_REQUEST_FAILED`.
 
 ## Validaciones y efectos de estado
 
@@ -42,17 +47,19 @@ Interpreta la intención del mensaje y construye respuestas breves para WhatsApp
 
 - El contexto y la recuperación reciben un `restaurante_id` ya resuelto por el adaptador de WhatsApp o por la sesión ADMIN del canal de prueba.
 - Las claves de Groq y OpenAI solo se leen del entorno y nunca se incluyen en logs, errores o persistencia. La respuesta no menciona el proveedor.
+- Cada vuelta registra `llm_turn` con proveedor, modelo, `correlation_id`, duración, cantidad de llamadas, marca de incompleto y tokens de entrada, en caché, de salida y de razonamiento. Un error registra `llm_error` con estado, tipo, código y parámetro del proveedor. Ninguno registra mensajes, argumentos, resultados ni el cuerpo del error.
 
 ## Pruebas
 
 - `CloudLanguageModelAdapterTest` verifica selección de Groq, URL y cabecera, extracción de Responses API y decisión JSON, falta de clave y cambio de proveedor sin alterar el puerto.
+- `ToolCallingAdapterTest` simula respuestas de cada proveedor. Cubre las funciones estrictas y sin estado de OpenAI, el reenvío del razonamiento cifrado y de las llamadas antes de sus resultados, el turno incompleto y el formato de Groq sin `strict` ni `reasoning` reenviado. También cubre el envío condicional de `temperature` y del esfuerzo, el reintento único ante 429, la cuota agotada sin reintento, la falta de clave, el rechazo de una salida de otro proveedor y los valores por defecto.
 - `CloudLanguageModelAdapterTest.serializesStructuredToolResultWithoutCastingJsonToText` cubre el prompt real cuando el saludo aporta `MENU_AVAILABILITY`.
 - El webhook de integración sustituye `LanguageModelPort` y verifica que un duplicado no repita la generación.
 - La derivación por alergia verifica que el modelo no sea invocado.
 - `RagTestChatIntegrationTest` verifica que el canal de pruebas llega al mismo modelo y hechos RAG, conserva el aislamiento y comparte la derivación por alergias sin llamar a WhatsApp.
 - `RagTestChatIntegrationTest.interpretedQuestionDoesNotMutateAndInterpretedCorrectionReplacesTheCart` cubre consulta, alta con ingrediente retirable y rectificación guiadas por IA; `interpretedUnknownCustomizationCannotAlterTheCart` comprueba que una opción inventada no se persiste. `WhatsAppWebhookIntegrationTest.whatsappExecutesValidatedStructuredIntent` cubre el mismo flujo en el webhook.
 - `RagTestChatIntegrationTest.optionalExtraExclusionUsesVerifiedMenuFactBeforeAndAfterAddingTheDish` cubre «no tenga yuca» y «pero sin yuca» sin duplicar el plato y verifica el `ToolResult` entregado a la IA; `optionalExtraExclusionRemovesOnlyTheExtraAlreadyInTheCart` cubre la retirada de un extra realmente agregado.
-- `RagTestChatIntegrationTest.availabilityFollowUpUsesTheCompleteVerifiedMenu` cubre la repregunta sobre todo el menú disponible.
+- `RagTestChatIntegrationTest.availabilityFollowUpUsesTheCompleteVerifiedMenu` cubre la repregunta sobre todo el menú disponible; toma los platos vendibles del menú real porque otras clases crean platos en la base compartida.
 - `RagTestChatIntegrationTest.greetingShowsEveryAvailableDishAndEllipticFollowUpDoesNotOrder` cubre el saludo con menú completo y la repregunta que no muta el carrito.
 - `RagTestChatIntegrationTest.orderingAPlatedDishWithoutAnOptionalExtraAddsOneBaseUnit` cubre una orden explícita sin un extra opcional, incluso cuando la decisión del modelo lo clasifica erróneamente como ingrediente retirado.
 - `CloudLanguageModelAdapterTest.interpretsSeveralActionsEvenWhenTopLevelActionIsOmitted` cubre el contrato de varias acciones; dos pruebas de `RagTestChatIntegrationTest` cubren tres indicaciones en un mensaje y la rectificación del carrito durante la confirmación.
@@ -62,3 +69,6 @@ Interpreta la intención del mensaje y construye respuestas breves para WhatsApp
 
 - Tool calling nativo del proveedor, reserva, seguimiento de pedido y evaluación de prompts con un conjunto de referencia amplio. El MVP usa una decisión JSON validada como contrato independiente del proveedor.
 - Resumen automático de contexto y límites de tokens por conversación.
+- **TBD:** ¿Groq espera que el razonamiento de `gpt-oss` vuelva en las vueltas con funciones? Su documentación no lo indica; hoy se omite y se validará con el modelo real.
+- **TBD:** ¿Groq aplica `strict` a los esquemas? No está documentado, así que no se envía; el backend valida los argumentos de todos modos.
+- **TBD:** dos mensajes simultáneos de una misma conversación pueden intercalar cambios en el carrito. Falta decidir si se serializan por conversación.
