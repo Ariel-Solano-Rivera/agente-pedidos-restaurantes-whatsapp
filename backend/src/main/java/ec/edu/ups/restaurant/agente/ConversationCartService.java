@@ -702,6 +702,12 @@ public class ConversationCartService {
       parts.getT2()[2] != null, (BigDecimal) parts.getT2()[2], parts.getT1(), ZonedDateTime.now(ZoneId.of(parts.getT1())).toOffsetDateTime(), parts.getT3()));
   }
 
+  /** Indica si la huella guardada coincide con el carrito actual, es decir, si el cliente ya vio este resumen. */
+  public Mono<Boolean> summaryShown(UUID restaurantId, UUID conversationId, Cart cart) {
+    return summaryState(restaurantId, conversationId).map(state -> state.fingerprint() != null && state.messageId() != null
+      && "CHECKOUT".equals(cart.status()) && state.fingerprint().equals(fingerprint(cart)));
+  }
+
   public Mono<ZoneId> restaurantZone(UUID restaurantId) {
     return db.sql("SELECT timezone FROM restaurant WHERE id=:r").bind("r", restaurantId).map((row, meta) -> ZoneId.of(row.get("timezone", String.class))).one();
   }

@@ -17,6 +17,7 @@ Da a ADMIN un chat interno para evaluar respuestas del mismo agente de menú que
 - El hilo identifica autor, hora y el canal interno. Presenta qué se está verificando y permite abrir el hilo actual en el CRM.
 - El compositor es una fila de conversación: el campo ocupa el ancho disponible y «Enviar» queda inmediatamente a su derecha; en móvil conserva la fila mientras haya espacio y no muestra una etiqueta visual duplicada.
 - En el compositor, Enter envía el mensaje; Shift+Enter conserva un salto de línea. El atajo no se ejecuta durante composición de texto del sistema operativo.
+- Bajo cada respuesta del agente que usó el modelo aparece un detalle plegable nativo, «Detalle técnico», con las funciones en orden, su resultado en texto («Correcta» o «Con error») y código, la duración y los tokens de entrada, en caché, de salida y de razonamiento, más vueltas y modelo. No muestra argumentos ni datos del cliente. Este detalle existe solo en Pruebas RAG.
 - Advierte y bloquea el editor cuando el backend deriva la conversación a una persona por una mención de alergia.
 
 ## Validaciones y errores
@@ -31,7 +32,8 @@ Da a ADMIN un chat interno para evaluar respuestas del mismo agente de menú que
 
 ## Pruebas
 
-- La compilación de Vite comprueba tipos y el backend cubre el contrato y permisos mediante `RagTestChatIntegrationTest`.
+- La compilación de Vite comprueba tipos y el backend cubre el contrato y permisos mediante `RagTestChatIntegrationTest` y `ConversationAgentLoopIntegrationTest`.
+- `TraceDetail.test.tsx` renderiza el detalle técnico con y sin funciones.
 
 ## TBD / exclusiones
 

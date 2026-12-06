@@ -6,7 +6,7 @@ Permite a una cuenta ADMIN comprobar el agente conversacional y la recuperación
 
 ## Fuente y dependencias
 
-- Código: `agente/RagTestChatController`, `ConversationIntentService`, `ConversationResponseService`, `ConversationAgentService` y `menurag/MenuRagService`.
+- Código: `agente/RagTestChatController`, `ConversationAgentLoop`, `ConversationIntentService` (solo en modo temporal `legacy`), `ConversationResponseService`, `ConversationAgentService` y `menurag/MenuRagService`.
 - Tablas existentes: `customer`, `conversation`, `conversation_message`, `human_handoff`, `audit_log` y el carrito conversacional V18–V19.
 - Consumidor: `frontend/src/features/pruebas-rag/RagTestPage.tsx`; el hilo también puede abrirse en el CRM.
 
@@ -14,7 +14,8 @@ Permite a una cuenta ADMIN comprobar el agente conversacional y la recuperación
 
 - Solo ADMIN: `POST /admin/rag-test/conversations` crea un hilo y devuelve su estado; `GET /admin/rag-test/conversations/{id}` lo consulta; `POST /admin/rag-test/conversations/{id}/messages` recibe `{body}` de 1 a 2000 caracteres y devuelve el hilo actualizado.
 - Cada hilo crea un cliente sintético `Cliente de prueba RAG` con teléfono `RAG-<uuid>`, `external_channel=NULL` y control inicial `AGENT`.
-- El envío usa `ConversationIntentService` para elegir consulta, carrito o checkout mediante una decisión estructurada de IA; comparte hechos RAG, historial, límites y derivación determinista por alergias con WhatsApp. El contrato HTTP no cambia.
+- El envío usa `ConversationAgentLoop`, el mismo ciclo con funciones de WhatsApp. Cada mensaje `AGENT` del estado incluye `trace` con modelo, vueltas, funciones (`name`, `code`, `ok`, `durationMs`) y tokens de entrada, en caché, de salida y de razonamiento, leídos de `agent_turn` y `agent_tool_call` del mismo restaurante. No incluye argumentos ni datos personales; los mensajes sin modelo, como la derivación por alergia, llevan `trace=null`.
+- Antes del paso c, el envío usaba `ConversationIntentService` para elegir consulta, carrito o checkout mediante una decisión estructurada de IA; comparte hechos RAG, historial, límites y derivación determinista por alergias con WhatsApp. El contrato HTTP no cambia.
 - Si el cliente expresa un pedido inequívoco, el mismo chat puede completar modalidad, nombre, dirección u hora de retiro en una sola respuesta etiquetada, o seguir por pasos. La entrega usa la tarifa fija configurada; su teléfono sintético ya está asociado a la conversación y no se vuelve a pedir. Las ediciones de un ingrediente permitido modifican una unidad existente.
 - El chat pregunta la modalidad antes de los datos, admite respuestas naturales y refleja rectificaciones del carrito; las preguntas de información como «quiero saber qué tiene» no agregan unidades.
 - Un saludo breve muestra todas las opciones vendibles verificadas. La repregunta «¿y el encebollado?» consulta ese plato y deja el carrito intacto.

@@ -6,7 +6,7 @@ Recibe eventos de WhatsApp Cloud API, valida su autenticidad, deduplica mensajes
 
 ## Fuente y dependencias
 
-- Código: `whatsapp/WhatsAppWebhookController`, `WhatsAppWebhookService`, `WhatsAppSignatureVerifier`, `MetaWhatsAppMessageSender`, `WhatsAppProperties`, `agente/ConversationIntentService`, `ConversationResponseService` y `ConversationCartService`.
+- Código: `whatsapp/WhatsAppWebhookController`, `WhatsAppWebhookService`, `WhatsAppSignatureVerifier`, `MetaWhatsAppMessageSender`, `WhatsAppProperties`, `agente/ConversationAgentLoop`, `agente/ConversationIntentService` (solo en modo temporal `legacy`), `ConversationResponseService` y `ConversationCartService`.
 - Tablas o migraciones: `whatsapp_channel`, columnas externas de `conversation` y estado de agente en `conversation_message` (V15).
 - Consumidores: Meta Webhooks, `agente/ConversationResponseService` (que aplica las reglas previas y delega en `ConversationAgentService`) y CRM.
 
@@ -22,6 +22,7 @@ Recibe eventos de WhatsApp Cloud API, valida su autenticidad, deduplica mensajes
 - Resuelve el restaurante primero desde `whatsapp_channel`; para la demostración admite la asociación única declarada por variables de entorno. Un número desconocido devuelve `WHATSAPP_CHANNEL_NOT_FOUND`.
 - Normaliza el remitente a teléfono con prefijo `+`, actualiza o crea el cliente y reutiliza una conversación por `(restaurante_id, WHATSAPP, remitente)`.
 - Inserta el mensaje `CUSTOMER` con `external_message_id`; el índice único evita repetir efectos. `FAILED_RETRYABLE` puede reclamar de nuevo el procesamiento; `REVIEW_REQUIRED` nunca se reenvía automáticamente porque el resultado externo podría ser incierto.
+- Un mensaje de texto pasa por `ConversationAgentLoop`, el mismo ciclo con funciones de Pruebas RAG. La traza de funciones y tokens se enlaza a la respuesta guardada y nunca se envía al cliente.
 - Mensajes no textuales crean derivación humana. Las alergias se derivan antes del modelo por `ConversationResponseService`, compartido con el canal privado de Pruebas RAG. Una conversación con control `HUMAN` conserva el mensaje, marca `SKIPPED` y no invoca al agente.
 - Para un pedido inequívoco, el webhook reutiliza el checkout conversacional: recibe modalidad, nombre y dirección u hora de retiro, juntos o por pasos. La entrega usa la tarifa fija del restaurante sin geocodificación ni pregunta de zona. Obtiene el teléfono del remitente, muestra resumen con el total del servidor y crea la solicitud solo tras «confirmar». Una edición de un ingrediente permitido actualiza la unidad existente.
 - El flujo compartido pregunta primero entrega o retiro; después pide los datos correspondientes en una respuesta y acepta frases habituales. Una rectificación explícita de los platos sustituye el carrito sin conservar unidades anteriores.

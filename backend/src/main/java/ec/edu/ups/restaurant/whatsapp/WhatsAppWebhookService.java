@@ -1,7 +1,7 @@
 package ec.edu.ups.restaurant.whatsapp;
 
 import ec.edu.ups.restaurant.agente.ConversationResponseService;
-import ec.edu.ups.restaurant.agente.ConversationIntentService;
+import ec.edu.ups.restaurant.agente.ConversationAgentLoop;
 import ec.edu.ups.restaurant.common.ApiException;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -17,16 +17,16 @@ public class WhatsAppWebhookService {
   private final TransactionalOperator tx;
   private final WhatsAppProperties properties;
   private final ConversationResponseService responses;
-  private final ConversationIntentService intents;
+  private final ConversationAgentLoop agent;
   private final WhatsAppMessageSender sender;
 
   public WhatsAppWebhookService(DatabaseClient db, TransactionalOperator tx, WhatsAppProperties properties,
-                                ConversationResponseService responses, ConversationIntentService intents, WhatsAppMessageSender sender) {
+                                ConversationResponseService responses, ConversationAgentLoop agent, WhatsAppMessageSender sender) {
     this.db = db;
     this.tx = tx;
     this.properties = properties;
     this.responses = responses;
-    this.intents = intents;
+    this.agent = agent;
     this.sender = sender;
   }
 
@@ -44,10 +44,9 @@ public class WhatsAppWebhookService {
           return handoff(receipt, "Mensaje no textual", "El cliente envió contenido de tipo " + incoming.type() + ".")
             .then(dispatch(receipt, "Por ahora solo puedo leer mensajes de texto. Te comunicaré con una persona del restaurante.", "HANDOFF"));
         }
-        Mono<ConversationResponseService.Outcome> response = intents.respond(receipt.restaurantId(), receipt.conversationId(), receipt.messageId(), receipt.customerName(), incoming.text());
-        return response
+        return agent.respond(receipt.restaurantId(), receipt.conversationId(), receipt.messageId(), receipt.customerName(), incoming.text())
           .onErrorResume(error -> mark(receipt.messageId(), "FAILED_RETRYABLE", errorCode(error)).then(Mono.error(error)))
-          .flatMap(outcome -> dispatch(receipt, outcome.body(), outcome.status()));
+          .flatMap(reply -> dispatch(receipt, reply.body(), reply.status(), reply));
       });
   }
 
@@ -111,14 +110,22 @@ public class WhatsAppWebhookService {
   }
 
   private Mono<Void> dispatch(Receipt receipt, String response, String finalStatus) {
+    return dispatch(receipt, response, finalStatus, null);
+  }
+
+  /** La traza del agente se enlaza a la respuesta guardada; WhatsApp nunca la muestra al cliente. */
+  private Mono<Void> dispatch(Receipt receipt, String response, String finalStatus, ConversationAgentLoop.Reply reply) {
     String safeResponse = response.length() > 2000 ? response.substring(0, 2000) : response;
+    UUID replyId = UUID.randomUUID();
     return mark(receipt.messageId(), "REVIEW_REQUIRED", null)
       .then(sender.sendText(receipt.phoneNumberId(), receipt.recipient(), safeResponse))
       .flatMap(sent -> tx.transactional(
         db.sql("INSERT INTO conversation_message(id,restaurante_id,conversation_id,author_type,body,external_message_id,correlation_id) "
             + "VALUES(:id,:r,:c,'AGENT',:body,:external,:corr) ON CONFLICT(restaurante_id,external_message_id) DO NOTHING")
-          .bind("id", UUID.randomUUID()).bind("r", receipt.restaurantId()).bind("c", receipt.conversationId()).bind("body", safeResponse)
+          .bind("id", replyId).bind("r", receipt.restaurantId()).bind("c", receipt.conversationId()).bind("body", safeResponse)
           .bind("external", sent.externalMessageId()).bind("corr", UUID.randomUUID()).fetch().rowsUpdated()
+          .flatMap(rows -> rows == 1 && reply != null
+            ? agent.recordReply(receipt.restaurantId(), receipt.conversationId(), receipt.messageId(), replyId, reply) : Mono.<Void>empty())
           .then(mark(receipt.messageId(), finalStatus, null))))
       .onErrorResume(error -> mark(receipt.messageId(), "REVIEW_REQUIRED", errorCode(error)).then(Mono.error(error)));
   }

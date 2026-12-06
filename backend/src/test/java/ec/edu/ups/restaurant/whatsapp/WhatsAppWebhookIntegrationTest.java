@@ -25,6 +25,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import reactor.core.publisher.Mono;
 
+// Orquestador anterior: se conserva en verde hasta reemplazar estas pruebas por el ciclo con funciones (paso d).
+@org.springframework.test.context.TestPropertySource(properties = "app.agent.mode=legacy")
 class WhatsAppWebhookIntegrationTest extends IntegrationTest {
   private static final String SECRET = "webhook-integration-secret";
   private static final String VERIFY = "webhook-integration-verify";

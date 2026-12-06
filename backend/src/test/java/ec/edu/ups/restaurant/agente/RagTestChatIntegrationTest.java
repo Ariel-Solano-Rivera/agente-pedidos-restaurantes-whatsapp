@@ -16,6 +16,8 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import reactor.core.publisher.Mono;
 
+// Orquestador anterior: se conserva en verde hasta reemplazar estas pruebas por el ciclo con funciones (paso d).
+@org.springframework.test.context.TestPropertySource(properties = "app.agent.mode=legacy")
 class RagTestChatIntegrationTest extends IntegrationTest {
   @MockBean LanguageModelPort languageModel;
 

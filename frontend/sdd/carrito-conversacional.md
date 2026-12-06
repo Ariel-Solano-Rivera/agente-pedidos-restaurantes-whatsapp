@@ -37,5 +37,5 @@ Extiende Pruebas RAG para demostrar una solicitud completa sin Meta: conversaci�
 
 ## TBD / exclusiones
 
-- Aún no ofrece selectores de extras, ingredientes retirados ni instrucciones, aunque muestra los retirados y el backend los admite por unidad.
+- Aún no ofrece selectores de extras, ingredientes retirados ni instrucciones. Cada unidad muestra sus extras («Con Camarón») y sus retirados («Sin Cebolla»), que el agente puede aplicar por unidad.
 - No sustituye WhatsApp oficial ni confirma pagos.

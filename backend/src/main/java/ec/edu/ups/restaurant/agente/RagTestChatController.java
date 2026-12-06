@@ -7,7 +7,10 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.r2dbc.core.DatabaseClient;
@@ -28,17 +31,20 @@ public class RagTestChatController {
   private final DatabaseClient db;
   private final TransactionalOperator tx;
   private final ConversationCartService carts;
-  private final ConversationIntentService intents;
+  private final ConversationAgentLoop agent;
 
-  public RagTestChatController(DatabaseClient db, TransactionalOperator tx, ConversationCartService carts, ConversationIntentService intents) {
+  public RagTestChatController(DatabaseClient db, TransactionalOperator tx, ConversationCartService carts, ConversationAgentLoop agent) {
     this.db = db;
     this.tx = tx;
     this.carts = carts;
-    this.intents = intents;
+    this.agent = agent;
   }
 
   public record Input(@NotBlank @Size(max = 2000) String body) {}
-  public record Message(UUID id, String authorType, String body, OffsetDateTime createdAt) {}
+  /** Detalle técnico solo para Pruebas RAG: funciones, códigos, duración y tokens, sin argumentos ni datos personales. */
+  public record ToolCallView(String name, String code, boolean ok, int durationMs) {}
+  public record TraceView(String model, int rounds, List<ToolCallView> calls, int inputTokens, int cachedTokens, int outputTokens, int reasoningTokens) {}
+  public record Message(UUID id, String authorType, String body, OffsetDateTime createdAt, TraceView trace) {}
   public record ChatState(UUID id, String controlMode, List<Message> messages, ConversationCartService.Cart cart, List<ConversationCartService.CatalogDish> menu) {}
   private record TestConversation(UUID id, String customerName, String controlMode) {}
   private record Inbound(UUID id, TestConversation conversation) {}
@@ -77,11 +83,11 @@ public class RagTestChatController {
           if ("HUMAN".equals(inbound.conversation().controlMode())) {
             return mark(inbound.id(), "SKIPPED", null).then(state(restaurantId, id));
           }
-          Mono<ConversationResponseService.Outcome> reply = intents.respond(restaurantId, id, inbound.id(), inbound.conversation().customerName(), body);
-          return reply
+          return agent.respond(restaurantId, id, inbound.id(), inbound.conversation().customerName(), body)
             .onErrorResume(error -> mark(inbound.id(), "FAILED_RETRYABLE", errorCode(error)).then(Mono.error(error)))
-            .flatMap(outcome -> insertAgent(restaurantId, id, outcome.body(), user.id())
-              .then(mark(inbound.id(), outcome.status(), null))
+            .flatMap(reply -> insertAgent(restaurantId, id, reply.body(), user.id())
+              .flatMap(replyId -> agent.recordReply(restaurantId, id, inbound.id(), replyId, reply))
+              .then(mark(inbound.id(), reply.status(), null))
               .then(state(restaurantId, id)));
         })));
   }
@@ -128,14 +134,15 @@ public class RagTestChatController {
       .thenReturn(new Inbound(messageId, conversation));
   }
 
-  private Mono<Void> insertAgent(UUID restaurantId, UUID conversationId, String body, UUID actorId) {
+  private Mono<UUID> insertAgent(UUID restaurantId, UUID conversationId, String body, UUID actorId) {
     String safeBody = body.length() > 2000 ? body.substring(0, 2000) : body;
     UUID correlationId = UUID.randomUUID();
+    UUID replyId = UUID.randomUUID();
     return tx.transactional(
       db.sql("INSERT INTO conversation_message(id,restaurante_id,conversation_id,author_type,body,correlation_id) VALUES(:id,:r,:c,'AGENT',:body,:corr)")
-        .bind("id", UUID.randomUUID()).bind("r", restaurantId).bind("c", conversationId).bind("body", safeBody).bind("corr", correlationId).fetch().rowsUpdated()
+        .bind("id", replyId).bind("r", restaurantId).bind("c", conversationId).bind("body", safeBody).bind("corr", correlationId).fetch().rowsUpdated()
         .then(audit(restaurantId, actorId, "RAG_TEST_REPLY", conversationId, correlationId)))
-      .then();
+      .thenReturn(replyId);
   }
 
   private Mono<Void> mark(UUID messageId, String status, String error) {
@@ -151,12 +158,29 @@ public class RagTestChatController {
   }
 
   private Mono<ChatState> state(UUID restaurantId, UUID conversationId) {
-    return testConversation(restaurantId, conversationId).flatMap(conversation -> db.sql("SELECT id,author_type,body,created_at FROM conversation_message WHERE restaurante_id=:r AND conversation_id=:c ORDER BY created_at,id")
+    return testConversation(restaurantId, conversationId).flatMap(conversation -> traces(restaurantId, conversationId).flatMap(traces -> db.sql("SELECT id,author_type,body,created_at FROM conversation_message WHERE restaurante_id=:r AND conversation_id=:c ORDER BY created_at,id")
       .bind("r", restaurantId).bind("c", conversationId)
-      .map((row, metadata) -> new Message(row.get("id", UUID.class), row.get("author_type", String.class), row.get("body", String.class), row.get("created_at", OffsetDateTime.class))).all().collectList()
+      .map((row, metadata) -> new Message(row.get("id", UUID.class), row.get("author_type", String.class), row.get("body", String.class),
+        row.get("created_at", OffsetDateTime.class), traces.get(row.get("id", UUID.class)))).all().collectList())
       .zipWith(carts.cart(restaurantId, conversationId))
       .zipWith(carts.catalog(restaurantId))
       .map(values -> new ChatState(conversation.id(), conversation.controlMode(), values.getT1().getT1(), values.getT1().getT2(), values.getT2())));
+  }
+
+  /** Traza por respuesta del agente: tokens de `agent_turn` y funciones de `agent_tool_call`, aisladas por restaurante. */
+  private Mono<Map<UUID, TraceView>> traces(UUID restaurantId, UUID conversationId) {
+    Mono<Map<UUID, List<ToolCallView>>> calls = db.sql("SELECT reply_message_id,tool_name,result_code,ok,duration_ms FROM agent_tool_call WHERE restaurante_id=:r AND conversation_id=:c AND reply_message_id IS NOT NULL ORDER BY message_id,seq")
+      .bind("r", restaurantId).bind("c", conversationId)
+      .map((row, meta) -> Map.entry(row.get("reply_message_id", UUID.class), new ToolCallView(row.get("tool_name", String.class),
+        row.get("result_code", String.class), Boolean.TRUE.equals(row.get("ok", Boolean.class)), row.get("duration_ms", Integer.class))))
+      .all().collect(HashMap::new, (map, entry) -> map.computeIfAbsent(entry.getKey(), key -> new ArrayList<>()).add(entry.getValue()));
+    return calls.flatMap(byReply -> db.sql("SELECT reply_message_id,model,rounds,input_tokens,cached_tokens,output_tokens,reasoning_tokens FROM agent_turn WHERE restaurante_id=:r AND conversation_id=:c AND reply_message_id IS NOT NULL")
+      .bind("r", restaurantId).bind("c", conversationId)
+      .map((row, meta) -> {
+        UUID reply = row.get("reply_message_id", UUID.class);
+        return Map.entry(reply, new TraceView(row.get("model", String.class), row.get("rounds", Integer.class), byReply.getOrDefault(reply, List.of()),
+          row.get("input_tokens", Integer.class), row.get("cached_tokens", Integer.class), row.get("output_tokens", Integer.class), row.get("reasoning_tokens", Integer.class)));
+      }).all().collectMap(Map.Entry::getKey, Map.Entry::getValue));
   }
 
   private static String errorCode(Throwable error) {
