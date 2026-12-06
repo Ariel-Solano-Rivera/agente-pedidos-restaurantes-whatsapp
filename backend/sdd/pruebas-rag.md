@@ -6,7 +6,7 @@ Permite a una cuenta ADMIN comprobar el agente conversacional y la recuperación
 
 ## Fuente y dependencias
 
-- Código: `agente/RagTestChatController`, `ConversationAgentLoop`, `ConversationIntentService` (solo en modo temporal `legacy`), `ConversationResponseService`, `ConversationAgentService` y `menurag/MenuRagService`.
+- Código: `agente/RagTestChatController`, `ConversationAgentLoop`, `ConversationResponseService` y `menurag/MenuRagService`.
 - Tablas existentes: `customer`, `conversation`, `conversation_message`, `human_handoff`, `audit_log` y el carrito conversacional V18–V19.
 - Consumidor: `frontend/src/features/pruebas-rag/RagTestPage.tsx`; el hilo también puede abrirse en el CRM.
 
@@ -15,18 +15,13 @@ Permite a una cuenta ADMIN comprobar el agente conversacional y la recuperación
 - Solo ADMIN: `POST /admin/rag-test/conversations` crea un hilo y devuelve su estado; `GET /admin/rag-test/conversations/{id}` lo consulta; `POST /admin/rag-test/conversations/{id}/messages` recibe `{body}` de 1 a 2000 caracteres y devuelve el hilo actualizado.
 - Cada hilo crea un cliente sintético `Cliente de prueba RAG` con teléfono `RAG-<uuid>`, `external_channel=NULL` y control inicial `AGENT`.
 - El envío usa `ConversationAgentLoop`, el mismo ciclo con funciones de WhatsApp. Cada mensaje `AGENT` del estado incluye `trace` con modelo, vueltas, funciones (`name`, `code`, `ok`, `durationMs`) y tokens de entrada, en caché, de salida y de razonamiento, leídos de `agent_turn` y `agent_tool_call` del mismo restaurante. No incluye argumentos ni datos personales; los mensajes sin modelo, como la derivación por alergia, llevan `trace=null`.
-- Antes del paso c, el envío usaba `ConversationIntentService` para elegir consulta, carrito o checkout mediante una decisión estructurada de IA; comparte hechos RAG, historial, límites y derivación determinista por alergias con WhatsApp. El contrato HTTP no cambia.
-- Si el cliente expresa un pedido inequívoco, el mismo chat puede completar modalidad, nombre, dirección u hora de retiro en una sola respuesta etiquetada, o seguir por pasos. La entrega usa la tarifa fija configurada; su teléfono sintético ya está asociado a la conversación y no se vuelve a pedir. Las ediciones de un ingrediente permitido modifican una unidad existente.
-- El chat pregunta la modalidad antes de los datos, admite respuestas naturales y refleja rectificaciones del carrito; las preguntas de información como «quiero saber qué tiene» no agregan unidades.
-- Un saludo breve muestra todas las opciones vendibles verificadas. La repregunta «¿y el encebollado?» consulta ese plato y deja el carrito intacto.
-- Una pregunta sobre opciones retirables tiene prioridad sobre agregar al carrito y sobre el checkout. Preguntar con «quiero personalizar» o «quiero editar» devuelve los ingredientes permitidos del plato sin crear otra unidad; después se puede dar una orden concreta como «un encebollado sin cebolla».
+- El modelo decide cómo responder y qué funciones pedir según la guía; el backend valida cada función. El comportamiento esperado de cada tipo de mensaje está en los 10 casos de `docs/guion-prueba-agente.md`.
 
 ## Validaciones y efectos de estado
 
 - Solo se acepta un hilo propio del restaurante cuyo cliente tenga el prefijo `RAG-`; otro identificador devuelve 404 `RAG_TEST_CONVERSATION_NOT_FOUND`.
 - Un mensaje entra como `CUSTOMER` con `PROCESSING`; una respuesta se guarda como `AGENT` y el mensaje queda `RESPONDED`. Un fallo queda `FAILED_RETRYABLE`.
 - Ante alergias se crea o conserva una derivación abierta, el hilo pasa a `HUMAN`, se guarda la respuesta segura y no se llama al modelo. Mensajes posteriores quedan `SKIPPED` hasta iniciar otra prueba.
-- «Agregar una limonada y quitarle la yuca al encebollado» procesa la bebida y la condición del extra en el mismo turno. Si el extra no se había añadido, el agente explica ese hecho sin ofrecer consulta humana. Si una respuesta previa ofreció explícitamente consultar otra personalización, una aceptación breve del cliente crea una derivación `OPEN`, pasa el hilo a `HUMAN` y los siguientes mensajes quedan `SKIPPED`.
 
 ## Aislamiento, trazabilidad e idempotencia
 

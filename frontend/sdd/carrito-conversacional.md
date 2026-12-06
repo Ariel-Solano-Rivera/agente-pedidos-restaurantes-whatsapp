@@ -13,10 +13,7 @@ Extiende Pruebas RAG para demostrar una solicitud completa sin Meta: conversaci�
 ## Comportamiento visible
 
 - La carta solo habilita presentaciones disponibles y las agrega como unidades individuales.
-- Una solicitud simple escrita en el chat, como «quiero un encebollado sin cebolla», agrega esa unidad y refleja los ingredientes retirados en el carrito. «Sin pescado también» edita la misma unidad y conserva la cebolla retirada.
-- Una consulta sobre cómo personalizar un plato muestra las opciones retirables sin agregarlo al carrito; volver a preguntarlo durante el checkout mantiene las unidades existentes y la etapa actual.
-- Sin depender del formulario, el chat pregunta primero si es entrega o retiro y después solicita juntos los datos correspondientes. Acepta respuestas etiquetadas, frases habituales y datos parciales. Si el cliente cambia de opinión con «solo quiero…», el carrito muestra únicamente el nuevo pedido. Siempre muestra un resumen antes de «confirmar». En WhatsApp el teléfono se toma del remitente; en esta prueba se usa el teléfono sintético de su conversación.
-- El mismo chat refleja una intención interpretada como consulta, alta, rectificación o retirada de un plato. La interfaz no ejecuta esas decisiones: muestra la respuesta y el carrito devueltos por el backend después de validar el menú y el estado.
+- El chat no interpreta nada en el navegador: el agente modifica el carrito con funciones del backend y la página muestra la respuesta y el carrito devueltos. Una unidad refleja sus extras («Con …») y retirados («Sin …»), y una edición no duplica la unidad.
 - El carrito muestra unidades, subtotal, entrega y total calculados por backend; permite quitar unidades sin enviar.
 - Nombre y teléfono son obligatorios. Retiro pide una hora; entrega pide dirección y referencia opcional. El servidor aplica la tarifa fija configurada ($2,00 para Mar Azul Ficticio); la UI no solicita zona. Al cambiar a retiro se borra la dirección y la tarifa. Una frase del agente no marca la solicitud como confirmada: debe aparecer el resumen y luego recibirse «confirmar».
 - Revisar devuelve el resumen. Confirmar crea la solicitud e informa que queda disponible en Pedidos.

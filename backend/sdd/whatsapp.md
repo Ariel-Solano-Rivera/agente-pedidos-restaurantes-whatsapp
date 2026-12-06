@@ -6,9 +6,9 @@ Recibe eventos de WhatsApp Cloud API, valida su autenticidad, deduplica mensajes
 
 ## Fuente y dependencias
 
-- Código: `whatsapp/WhatsAppWebhookController`, `WhatsAppWebhookService`, `WhatsAppSignatureVerifier`, `MetaWhatsAppMessageSender`, `WhatsAppProperties`, `agente/ConversationAgentLoop`, `agente/ConversationIntentService` (solo en modo temporal `legacy`), `ConversationResponseService` y `ConversationCartService`.
+- Código: `whatsapp/WhatsAppWebhookController`, `WhatsAppWebhookService`, `WhatsAppSignatureVerifier`, `MetaWhatsAppMessageSender`, `WhatsAppProperties`, `agente/ConversationAgentLoop`, `ConversationResponseService` y `ConversationCartService`.
 - Tablas o migraciones: `whatsapp_channel`, columnas externas de `conversation` y estado de agente en `conversation_message` (V15).
-- Consumidores: Meta Webhooks, `agente/ConversationResponseService` (que aplica las reglas previas y delega en `ConversationAgentService`) y CRM.
+- Consumidores: Meta Webhooks, `agente/ConversationAgentLoop` (que aplica primero la derivación por alergias de `ConversationResponseService`) y CRM.
 
 ## Contratos y permisos
 
@@ -24,11 +24,7 @@ Recibe eventos de WhatsApp Cloud API, valida su autenticidad, deduplica mensajes
 - Inserta el mensaje `CUSTOMER` con `external_message_id`; el índice único evita repetir efectos. `FAILED_RETRYABLE` puede reclamar de nuevo el procesamiento; `REVIEW_REQUIRED` nunca se reenvía automáticamente porque el resultado externo podría ser incierto.
 - Un mensaje de texto pasa por `ConversationAgentLoop`, el mismo ciclo con funciones de Pruebas RAG. La traza de funciones y tokens se enlaza a la respuesta guardada y nunca se envía al cliente.
 - Mensajes no textuales crean derivación humana. Las alergias se derivan antes del modelo por `ConversationResponseService`, compartido con el canal privado de Pruebas RAG. Una conversación con control `HUMAN` conserva el mensaje, marca `SKIPPED` y no invoca al agente.
-- Para un pedido inequívoco, el webhook reutiliza el checkout conversacional: recibe modalidad, nombre y dirección u hora de retiro, juntos o por pasos. La entrega usa la tarifa fija del restaurante sin geocodificación ni pregunta de zona. Obtiene el teléfono del remitente, muestra resumen con el total del servidor y crea la solicitud solo tras «confirmar». Una edición de un ingrediente permitido actualiza la unidad existente.
-- El flujo compartido pregunta primero entrega o retiro; después pide los datos correspondientes en una respuesta y acepta frases habituales. Una rectificación explícita de los platos sustituye el carrito sin conservar unidades anteriores.
-- Una pregunta sobre ingredientes retirables se responde antes de interpretar un pedido o avanzar el checkout; no añade unidades al carrito ni depende del modelo para listar las opciones autorizadas.
-- Los mensajes de texto comparten el intérprete estructurado con Pruebas RAG. La IA propone una acción; el backend valida platos, ingredientes, estado y confirmación antes de mutar el carrito. Alergias y control humano tienen prioridad sobre la interpretación.
-- El flujo compartido reconoce «quitarle la yuca» como exclusión de un extra opcional y puede agregar otro producto mencionado en la misma frase. Una aceptación afirmativa de una oferta previa del agente para consultar una personalización no verificada abre una derivación y deja el chat bajo control `HUMAN`.
+- El pedido, los datos de entrega o retiro y la confirmación se resuelven con las mismas funciones del agente que en Pruebas RAG; el teléfono se toma del cliente de la conversación y nunca se pide por chat.
 - Las respuestas enviadas se guardan como `AGENT` con el identificador devuelto por Meta.
 
 ## Aislamiento, trazabilidad e idempotencia

@@ -249,6 +249,21 @@ class ToolCallingAdapterTest {
   }
 
   @Test
+  void canSwitchProvidersWithoutChangingThePortAndReportsTheMissingKeyOfTheSelectedOne() {
+    var openAi = new LanguageModelProperties("openai", 1200, "low", null, "", null, null, "openai-test-key", null, "https://api.openai.com/v1/");
+    assertThat(openAi.activeProvider().displayName()).isEqualTo("OpenAI");
+    assertThat(openAi.activeProvider().baseUrl()).isEqualTo("https://api.openai.com/v1");
+    assertThat(openAi.activeProvider().apiKey()).isEqualTo("openai-test-key");
+
+    StepVerifier.create(new CloudLanguageModelAdapter(new LanguageModelProperties("groq", 1200, "low", null,
+            "", null, null, "openai-test-key", null, null), WebClient.builder()).next(request(true, new UserInput("Hola"))))
+      .expectErrorSatisfies(error -> {
+        assertThat(((ApiException) error).code()).isEqualTo("LLM_NOT_CONFIGURED");
+        assertThat(error.getMessage()).contains("GROQ_API_KEY");
+      }).verify();
+  }
+
+  @Test
   void defaultsFavorOpenAiAndBoundTheOutputTokens() {
     var defaults = new LanguageModelProperties(null, 0, null, null, null, null, null, null, null, null);
     assertThat(defaults.provider()).isEqualTo("openai");

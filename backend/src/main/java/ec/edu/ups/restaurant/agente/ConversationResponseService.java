@@ -17,21 +17,16 @@ public class ConversationResponseService {
 
   private final DatabaseClient db;
   private final TransactionalOperator tx;
-  private final ConversationAgentService agent;
 
-  public ConversationResponseService(DatabaseClient db, TransactionalOperator tx, ConversationAgentService agent) {
+  public ConversationResponseService(DatabaseClient db, TransactionalOperator tx) {
     this.db = db;
     this.tx = tx;
-    this.agent = agent;
   }
 
-  public Mono<Outcome> respond(UUID restaurantId, UUID conversationId, UUID inboundMessageId, String customerName, String text) {
-    if (requiresHuman(text)) {
-      return handoff(restaurantId, conversationId, "Mención de alergia", "El cliente mencionó una alergia o intolerancia; no se ofrece garantía alimentaria.")
-        .thenReturn(new Outcome(ALLERGY_RESPONSE, "HANDOFF"));
-    }
-    return agent.reply(restaurantId, conversationId, inboundMessageId, customerName, text)
-      .map(response -> new Outcome(response, "RESPONDED"));
+  /** Deriva una mención de alergia sin llamar al modelo y devuelve la respuesta segura fija. */
+  public Mono<Outcome> allergyHandoff(UUID restaurantId, UUID conversationId) {
+    return handoff(restaurantId, conversationId, "Mención de alergia", "El cliente mencionó una alergia o intolerancia; no se ofrece garantía alimentaria.")
+      .thenReturn(new Outcome(ALLERGY_RESPONSE, "HANDOFF"));
   }
 
   /** Permite que los adaptadores apliquen primero reglas de seguridad antes de interpretar un pedido. */

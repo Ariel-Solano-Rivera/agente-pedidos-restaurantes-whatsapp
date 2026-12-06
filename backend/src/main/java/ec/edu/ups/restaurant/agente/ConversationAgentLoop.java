@@ -59,7 +59,6 @@ public class ConversationAgentLoop {
   private final AgentToolExecutor tools;
   private final ConversationCartService carts;
   private final ConversationResponseService responses;
-  private final ConversationIntentService legacy;
   private final AgentProperties limits;
   private final LanguageModelProperties llm;
   private final DatabaseClient db;
@@ -67,13 +66,12 @@ public class ConversationAgentLoop {
   private final String guide;
 
   public ConversationAgentLoop(LanguageModelPort model, AgentToolExecutor tools, ConversationCartService carts,
-      ConversationResponseService responses, ConversationIntentService legacy, AgentProperties limits,
+      ConversationResponseService responses, AgentProperties limits,
       LanguageModelProperties llm, DatabaseClient db) {
     this.model = model;
     this.tools = tools;
     this.carts = carts;
     this.responses = responses;
-    this.legacy = legacy;
     this.limits = limits;
     this.llm = llm;
     this.db = db;
@@ -89,11 +87,8 @@ public class ConversationAgentLoop {
   }
 
   public Mono<Reply> respond(UUID restaurantId, UUID conversationId, UUID messageId, String customerName, String text) {
-    if (limits.legacy()) {
-      return legacy.respond(restaurantId, conversationId, messageId, customerName, text).map(outcome -> new Reply(outcome.body(), outcome.status(), null));
-    }
     if (responses.requiresHuman(text)) {
-      return responses.respond(restaurantId, conversationId, messageId, customerName, text).map(outcome -> new Reply(outcome.body(), outcome.status(), null));
+      return responses.allergyHandoff(restaurantId, conversationId).map(outcome -> new Reply(outcome.body(), outcome.status(), null));
     }
     String message = text.length() > 2000 ? text.substring(0, 2000) : text;
     return Mono.zip(correlation(restaurantId, messageId), context(restaurantId, conversationId, messageId, message), nextSeq(restaurantId, messageId))
