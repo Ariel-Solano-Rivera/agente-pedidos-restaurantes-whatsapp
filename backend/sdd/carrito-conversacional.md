@@ -34,6 +34,12 @@ Convierte una conversación privada en una solicitud real. El carrito persiste p
 - Una respuesta generada por IA que afirme que el pedido ya quedó confirmado se sustituye por una aclaración mientras el carrito no esté `SUBMITTED`. Solo la confirmación explícita después del resumen crea la solicitud visible en Pedidos.
 - Confirmar exige `CHECKOUT`, recepción activa, revalida variantes y crea pedido, unidades, auditoría y enlace al carrito dentro de una transacción reactiva. Repetirlo no duplica el pedido.
 - No hay reserva de inventario, pago ni envío a WhatsApp en este corte.
+- **Operaciones estructuradas para el agente con funciones (paso b):** `addUnits` y `replaceUnits` validan e insertan todas las unidades o ninguna en una transacción. `removeUnits` quita por número de unidad. `editUnit` agrega o quita extras e ingredientes retirados de una sola unidad sin duplicarla y recalcula su subtotal. Todas devuelven el `Cart` y nunca una frase.
+- Agregar, quitar, editar o reemplazar unidades conserva modalidad, nombre, dirección u hora y tarifa. Solo si el carrito queda vacío se descartan esos datos y la huella del resumen.
+- `registerFulfillment` recibe modalidad, nombre, dirección, referencia y hora `HH:MM`, y es todo o nada. Con un dato inválido (`NOMBRE_INVALIDO`, `DIRECCION_INVALIDA`, `REFERENCIA_INVALIDA`, `HORA_INVALIDA` o `MODALIDAD_INVALIDA`) no cambia nada; sin tarifa configurada devuelve `ENTREGA_NO_DISPONIBLE`. Con datos parciales guarda lo recibido y deja el carrito `ACTIVE` en el paso pendiente; con todo completo pasa a `CHECKOUT` con el teléfono de la conversación. Cambiar a retiro descarta dirección, referencia y tarifa; cambiar a entrega descarta la hora.
+- `fingerprint(Cart)` resume unidades, opciones, modalidad, nombre, dirección, referencia, hora, tarifa y total. `markSummaryShown` guarda esa huella y la respuesta del agente que mostró el resumen.
+- `confirmFromAgent` crea la solicitud solo con carrito `CHECKOUT`, resumen ya mostrado (`RESUMEN_NO_MOSTRADO`) y sin cambios desde entonces (`RESUMEN_DESACTUALIZADO`). El texto del cliente se clasifica de forma determinista: «confirmo» o «sí, confirmo el pedido» bastan; un «sí» corto solo confirma si ese resumen fue la última respuesta del agente. En otro caso devuelve `CONFIRMACION_NO_EXPLICITA`. Repetir devuelve `YA_CONFIRMADO` con el mismo pedido.
+- `confirm` bloquea la fila del carrito con `FOR UPDATE` antes de crear el pedido, de modo que dos confirmaciones simultáneas producen un solo pedido. Las operaciones estructuradas usan el mismo bloqueo.
 
 ## Aislamiento, trazabilidad e idempotencia
 
@@ -42,7 +48,7 @@ Convierte una conversación privada en una solicitud real. El carrito persiste p
 
 ## Pruebas
 
-- `RagTestChatIntegrationTest.confirmedConversationCartCreatesAPendingOrderForTheRestaurant` cubre agregar, retiro, confirmación y pedido persistido con PostgreSQL real.
+- `AgentToolExecutorIntegrationTest` cubre las operaciones estructuradas: todo o nada, edición sin duplicar, conservación de datos al quitar o reemplazar, entrega parcial, cambio a retiro, huella del resumen, «sí» corto y confirmación única.- `RagTestChatIntegrationTest.confirmedConversationCartCreatesAPendingOrderForTheRestaurant` cubre agregar, retiro, confirmación y pedido persistido con PostgreSQL real.
 - `RagTestChatIntegrationTest.conversationCollectsFulfillmentDetailsAndUsesItsOwnPhoneBeforeCreatingTheOrder` cubre entrega en una sola respuesta, tarifa fija, teléfono asociado y creación solo después de «confirmar»; `uncertainDeliveryAddressDoesNotSetCheckoutOrCreateOrder` cubre dirección imprecisa. `editsOneUnitSwitchesFromDeliveryToPickupAndOnlyThenCreatesAnOrder` cubre edición sin duplicado, cambio de modalidad, nombre correcto, bloqueo de confirmación falsa y pedido visible.
 - `RagTestChatIntegrationTest.naturalOrderRecognizesAConfiguredRemovableIngredientWithoutCallingTheModel` cubre «encebollado sin cebolla», la opción `REMOVED_INGREDIENT` y que no se delegue la decisión al modelo.
 - `RagTestChatIntegrationTest.naturalOrderAppliesTheRemovalOnlyToItsDishAndAddsTheSecondItem` verifica que la limonada se agregue sin la modificación de cebolla.

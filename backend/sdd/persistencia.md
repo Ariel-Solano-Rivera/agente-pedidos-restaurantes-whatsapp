@@ -31,11 +31,12 @@ Describe las migraciones PostgreSQL que sostienen el incremento administrativo. 
 - V20 habilita la opción ficticia de retirar «Pescado» solo en el Encebollado de Mar Azul, por identificadores del restaurante, plato y opción. La semilla histórica V2 no se altera.
 - V21 agrega al restaurante un par opcional de coordenadas de salida y a cada zona un radio máximo opcional en km; siembra centro de Cuenca como origen ficticio de Mar Azul y 5 km para su zona central. No conserva coordenadas de clientes ni altera pedidos históricos.
 - V22 agrega `operation_settings.delivery_flat_fee` y `conversation_cart.delivery_fee_snapshot`, con controles de no negatividad; congela en carritos ya avanzados la tarifa previa de su zona y siembra $2,00 para Mar Azul Ficticio. El checkout nuevo no consulta las zonas.
+- V23 (aprobada el 2026-12-06) agrega a `conversation_cart` la huella del resumen mostrado y la respuesta que lo mostró. Crea `agent_tool_call` (una fila por función pedida: nombre, huella SHA-256 de argumentos, código, duración, `correlation_id`, única por mensaje y orden) y `agent_turn` (tokens de entrada, en caché, de salida y de razonamiento por mensaje procesado). Ninguna de las dos guarda argumentos, resultados ni datos personales.
 - Credenciales de demostración se regeneran como BCrypt en la migración V5 y son solo para entorno local.
 
 ## Pruebas
 
-- Arranque Docker y las pruebas de integración (Testcontainers) aplican Flyway V1 a V22 correctamente.
+- Arranque Docker y las pruebas de integración (Testcontainers) aplican Flyway V1 a V23 correctamente.
 - La prueba de humo valida aislamiento entre los dos restaurantes ficticios.
 
 ## TBD / exclusiones
