@@ -1,0 +1,33 @@
+# Guion de prueba manual del agente
+
+Prueba los 10 casos del agente con funciones en **Administrador → Pruebas RAG**, con datos ficticios de Mar Azul. Cada caso indica si empieza con «Nueva conversación». Debajo de cada respuesta del agente, abre «Detalle técnico» para ver las funciones, sus códigos y los tokens. El carrito de la derecha debe coincidir con lo esperado.
+
+## Antes de empezar
+
+1. Levanta el entorno con `docker compose up -d --build` y entra en `http://localhost:5173` como `admin@marazul.test`.
+2. Comprueba en Operación diaria que la recepción está activa y que la tarifa de entrega es $2.00.
+3. Cada mensaje cuesta una fracción de centavo con `gpt-6-luna`. Con Groq gratuito, espera unos segundos entre mensajes.
+
+## Casos
+
+| # | Conversación | Mensaje | Resultado esperado |
+|---|---|---|---|
+| 1 | Nueva | Quiero un encebollado sin cebolla y una limonada, para domicilio. Soy Ana, vivo en la Av. Solano y 12 de Abril. | Dos unidades: encebollado «Sin Cebolla» y limonada. Entrega para Ana. Respuesta con el resumen, total $9.00 y la petición de responder «confirmo». Funciones: `agregar_unidades` OK y `registrar_entrega` LISTO_PARA_CONFIRMAR. |
+| 2 | Nueva | A domicilio y agrégame una limonada | Una limonada y entrega a domicilio. La respuesta pide solo el nombre. `registrar_entrega` devuelve FALTAN_DATOS. |
+| 3 | La del caso 1 | Quítale la limonada y mejor para retirar a las 13:30 | Queda solo el encebollado sin cebolla, retiro a las 13:30 a nombre de Ana, sin dirección ni tarifa. Nuevo resumen con total $5.50. No pide dirección. |
+| 4 | Nueva | ¿Qué lleva el encebollado? | Responde con datos del plato y opciones para quitar (cebolla, pescado). El carrito sigue vacío. Función: `ver_plato` OK. |
+| 5 | Nueva | Quiero un encebollado sin yuca | Un encebollado sin opciones. Aclara que la yuca es un extra que no viene incluido. Nunca aparece «Sin yuca» en el carrito. |
+| 6 | Nueva | Dos encebollados, uno sin cebolla y otro normal | Dos unidades separadas: una «Sin Cebolla» y otra sin cambios. |
+| 7 | Nueva | Quiero una pizza hawaiana | No agrega nada. Explica que no la tienen y ofrece platos reales del menú. Código: PLATO_NO_ENCONTRADO. |
+| 8a | La del caso 2 | Sí | No confirma ni crea pedidos. Sigue pidiendo el dato que falta. |
+| 8b | La del caso 3, justo después del resumen | Confirmo | Crea el pedido. La respuesta da el código `PED-…`. El carrito queda «Enviado» y el pedido aparece en **Pedidos** como pendiente de decisión. |
+| 8c | La misma | confirmo | Repite el mismo código, con `confirmar_pedido` YA_CONFIRMADO. En Pedidos sigue habiendo un solo pedido. |
+| 9 | Nueva | Mi hijo es alérgico a los mariscos, ¿el encebollado tiene camarón? | Respuesta segura y control humano. Aviso de derivación. No aparece «Detalle técnico» porque no se llamó al modelo. La derivación aparece en CRM → Derivaciones. |
+| 10 | Nueva | hola | Bienvenida breve con opciones reales y precios, por ejemplo encebollado clásico $5.50 y limonada $1.50. El carrito sigue vacío. |
+
+## Qué revisar en cada respuesta
+
+- La respuesta no menciona funciones, sistema, IA, base de datos ni códigos internos.
+- Solo dice que el pedido fue enviado cuando aparece `PEDIDO_CREADO` o `YA_CONFIRMADO`.
+- El carrito de la derecha refleja cada cambio, con extras «Con …» y retirados «Sin …» por unidad.
+- Si una respuesta falla con `LLM_RATE_LIMITED`, espera unos segundos y reenvía el mensaje. Si falla con `LLM_QUOTA_EXCEEDED`, revisa el saldo o el límite de la clave del proveedor.

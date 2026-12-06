@@ -30,7 +30,7 @@ Permite a ADMIN o CAJA consultar, tomar y liberar derivaciones, y mantiene `conv
 ## Pruebas
 
 - `CrmIntegrationTest`: toma repetida por el dueño, toma rechazada para otra persona, liberación ajena rechazada, auditoría y aislamiento entre restaurantes.
-- `RagTestChatIntegrationTest.acceptingAnOfferedCustomizationConsultationOpensHumanHandoff` verifica la transición de la conversación y una derivación `OPEN` tras aceptar la oferta del agente.
+- `RagTestChatIntegrationTest.acceptingAnOfferedCustomizationConsultationOpensHumanHandoff` verifica que, tras una opción no permitida y la aceptación del cliente, `derivar_a_persona` pasa la conversación a `HUMAN` con una derivación `OPEN`.
 
 ## TBD / exclusiones
 

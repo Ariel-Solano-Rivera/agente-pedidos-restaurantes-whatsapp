@@ -3,37 +3,33 @@ package ec.edu.ups.restaurant.agente;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.doAnswer;
+import static ec.edu.ups.restaurant.agente.ScriptedModel.call;
+import static ec.edu.ups.restaurant.agente.ScriptedModel.lastOutput;
+import static ec.edu.ups.restaurant.agente.ScriptedModel.text;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import ec.edu.ups.restaurant.agente.LanguageModelPort.ModelOutput;
 import ec.edu.ups.restaurant.agente.LanguageModelPort.ModelRequest;
-import ec.edu.ups.restaurant.agente.LanguageModelPort.ModelTurn;
-import ec.edu.ups.restaurant.agente.LanguageModelPort.TokenUsage;
-import ec.edu.ups.restaurant.agente.LanguageModelPort.ToolCall;
-import ec.edu.ups.restaurant.agente.LanguageModelPort.ToolOutput;
 import ec.edu.ups.restaurant.agente.LanguageModelPort.UserInput;
 import ec.edu.ups.restaurant.support.IntegrationTest;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Function;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.mock.mockito.MockBean;
-import reactor.core.publisher.Mono;
 
 /** Ciclo con funciones a través de Pruebas RAG, con un modelo guionado que reacciona a lo que el backend le devuelve. */
 class ConversationAgentLoopIntegrationTest extends IntegrationTest {
-  private static final ObjectMapper JSON = new ObjectMapper();
-
   @MockBean LanguageModelPort languageModel;
-  private final List<ModelRequest> requests = new CopyOnWriteArrayList<>();
+  private ScriptedModel model;
+
+  @BeforeEach
+  void scriptedModel() {
+    model = new ScriptedModel(languageModel);
+  }
 
   @Test
   void severalCallsUpdateTheCartShowTheSummaryAndConfirmOnce() {
-    script(
+    model.script(
         request -> call("agregar_unidades", """
             {"items":[{"plato":"Encebollado clásico","variante":null,"cantidad":1,"extras":[],"sin":["cebolla"]},
                       {"plato":"Limonada","variante":null,"cantidad":1,"extras":[],"sin":[]}]}"""),
@@ -57,7 +53,7 @@ class ConversationAgentLoopIntegrationTest extends IntegrationTest {
         .map((row, meta) -> row.get("summary_message_id", UUID.class)).one().block();
     assertThat(shown).isEqualTo(reply.id());
 
-    ModelRequest first = requests.getFirst();
+    ModelRequest first = model.requests.getFirst();
     assertThat(first.tools()).hasSize(12);
     assertThat(first.toolsEnabled()).isTrue();
     assertThat(first.instructions()).contains("asistente de ventas");
@@ -65,21 +61,20 @@ class ConversationAgentLoopIntegrationTest extends IntegrationTest {
     assertThat(context).contains("Menú vigente", "Encebollado clásico", "se puede quitar: Cebolla, Pescado", "Mensaje actual del cliente: Quiero un encebollado")
         .doesNotContain("11111111-1111-1111-1111-111111111111");
 
-    requests.clear();
-    script(
+    model.script(
         request -> call("confirmar_pedido", "{}"),
         request -> text("¡Gracias, Ana! Enviamos tu pedido " + lastOutput(request).path("datos").path("pedido").asText() + " al restaurante."));
     var confirmed = send(chat.id(), "confirmo");
     assertThat(confirmed.cart().status()).isEqualTo("SUBMITTED");
     assertThat(confirmed.messages().getLast().body()).contains("PED-");
     assertThat(confirmed.messages().getLast().trace().calls()).extracting(RagTestChatController.ToolCallView::code).containsExactly("PEDIDO_CREADO");
-    String historyContext = ((UserInput) requests.getFirst().transcript().getFirst()).text();
+    String historyContext = ((UserInput) model.requests.getFirst().transcript().getFirst()).text();
     assertThat(historyContext).contains("Resumen vigente ya mostrado al cliente: sí", "Asistente: Tu resumen");
   }
 
   @Test
   void functionErrorsReachTheModelAsDataAndNothingChanges() {
-    script(
+    model.script(
         request -> call("agregar_unidades", """
             {"items":[{"plato":"Pizza hawaiana","variante":null,"cantidad":1,"extras":[],"sin":[]}]}"""),
         request -> {
@@ -96,21 +91,21 @@ class ConversationAgentLoopIntegrationTest extends IntegrationTest {
 
   @Test
   void theRoundLimitForcesAFinalAnswerWithoutFunctions() {
-    script(request -> request.toolsEnabled() ? call("ver_carrito", "{}") : text("Tu carrito está vacío. ¿Qué te gustaría pedir?"));
+    model.script(request -> request.toolsEnabled() ? call("ver_carrito", "{}") : text("Tu carrito está vacío. ¿Qué te gustaría pedir?"));
     var state = send(start().id(), "¿qué tengo?");
-    assertThat(requests).hasSize(7);
-    assertThat(requests.getLast().toolsEnabled()).isFalse();
+    assertThat(model.requests).hasSize(7);
+    assertThat(model.requests.getLast().toolsEnabled()).isFalse();
     assertThat(state.messages().getLast().trace().calls()).hasSize(6);
     assertThat(state.messages().getLast().body()).startsWith("Tu carrito está vacío");
   }
 
   @Test
   void aFalseConfirmationClaimIsRewrittenOnceAndThenReplaced() {
-    script(request -> text("¡Listo! Tu pedido quedó confirmado."));
+    model.script(request -> text("¡Listo! Tu pedido quedó confirmado."));
     var state = send(start().id(), "sí");
-    assertThat(requests).hasSize(2);
-    assertThat(requests.getLast().toolsEnabled()).isFalse();
-    assertThat(((UserInput) requests.getLast().transcript().getLast()).text()).startsWith("Corrección interna");
+    assertThat(model.requests).hasSize(2);
+    assertThat(model.requests.getLast().toolsEnabled()).isFalse();
+    assertThat(((UserInput) model.requests.getLast().transcript().getLast()).text()).startsWith("Corrección interna");
     assertThat(state.messages().getLast().body()).isEqualTo(ConversationAgentLoop.NOT_CONFIRMED_NOTICE);
     assertThat(state.cart().status()).isNotEqualTo("SUBMITTED");
   }
@@ -119,7 +114,7 @@ class ConversationAgentLoopIntegrationTest extends IntegrationTest {
   void aRepeatedMutationInTheSameMessageIsNotAppliedTwice() {
     String lemonade = """
         {"items":[{"plato":"Limonada","variante":null,"cantidad":1,"extras":[],"sin":[]}]}""";
-    script(request -> call("agregar_unidades", lemonade), request -> call("agregar_unidades", lemonade), request -> text("Agregué una limonada de $1.50."));
+    model.script(request -> call("agregar_unidades", lemonade), request -> call("agregar_unidades", lemonade), request -> text("Agregué una limonada de $1.50."));
     var state = send(start().id(), "una limonada");
     assertThat(state.cart().items()).hasSize(1);
     assertThat(state.messages().getLast().trace().calls()).extracting(RagTestChatController.ToolCallView::code).containsExactly("OK", "YA_APLICADO");
@@ -127,18 +122,18 @@ class ConversationAgentLoopIntegrationTest extends IntegrationTest {
 
   @Test
   void handoffSuspendsFunctionsAndAllergyNeverCallsTheModel() {
-    script(request -> call("derivar_a_persona", "{\"motivo\":\"El cliente pidió hablar con una persona\"}"),
+    model.script(request -> call("derivar_a_persona", "{\"motivo\":\"El cliente pidió hablar con una persona\"}"),
         request -> text("Claro, una persona del restaurante continuará contigo por este chat."));
     var handedOff = send(start().id(), "quiero hablar con una persona");
     assertThat(handedOff.controlMode()).isEqualTo("HUMAN");
-    assertThat(requests).hasSize(2);
-    assertThat(requests.getLast().toolsEnabled()).isFalse();
+    assertThat(model.requests).hasSize(2);
+    assertThat(model.requests.getLast().toolsEnabled()).isFalse();
 
-    requests.clear();
+    model.requests.clear();
     var allergy = send(start().id(), "Soy alérgico al maní, ¿el encebollado tiene?");
     assertThat(allergy.controlMode()).isEqualTo("HUMAN");
     assertThat(allergy.messages().getLast().trace()).isNull();
-    assertThat(requests).isEmpty();
+    assertThat(model.requests).isEmpty();
     verify(languageModel, org.mockito.Mockito.times(2)).next(any());
   }
 
@@ -149,34 +144,6 @@ class ConversationAgentLoopIntegrationTest extends IntegrationTest {
     assertThat(ConversationAgentLoop.claimsConfirmed("Tu pedido está listo para confirmar. Responde «confirmo».")).isFalse();
     assertThat(ConversationAgentLoop.claimsConfirmed("Tu pedido aún no está confirmado.")).isFalse();
     assertThat(ConversationAgentLoop.showsTotal("Total: $9,00", new java.math.BigDecimal("9.00"))).isTrue();
-  }
-
-  @SafeVarargs
-  private void script(Function<ModelRequest, ModelTurn>... steps) {
-    AtomicInteger index = new AtomicInteger();
-    doAnswer(invocation -> {
-      ModelRequest request = invocation.getArgument(0);
-      requests.add(request);
-      return Mono.just(steps[Math.min(index.getAndIncrement(), steps.length - 1)].apply(request));
-    }).when(languageModel).next(any());
-  }
-
-  private static ModelTurn call(String name, String arguments) {
-    String id = "call_" + UUID.randomUUID();
-    return new ModelTurn("", List.of(new ToolCall(id, name, arguments)), new ModelOutput("openai", List.of()), new TokenUsage(1000, 500, 40, 10), false);
-  }
-
-  private static ModelTurn text(String text) {
-    return new ModelTurn(text, List.of(), new ModelOutput("openai", List.of()), new TokenUsage(1000, 500, 60, 0), false);
-  }
-
-  private static JsonNode lastOutput(ModelRequest request) {
-    ToolOutput output = (ToolOutput) request.transcript().stream().filter(ToolOutput.class::isInstance).reduce((first, second) -> second).orElseThrow();
-    try {
-      return JSON.readTree(output.output());
-    } catch (Exception invalid) {
-      throw new IllegalStateException(invalid);
-    }
   }
 
   private RagTestChatController.ChatState start() {

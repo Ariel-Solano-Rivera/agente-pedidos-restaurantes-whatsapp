@@ -35,8 +35,8 @@ Permite a una cuenta ADMIN comprobar el agente conversacional y la recuperación
 
 ## Pruebas
 
-- `RagTestChatIntegrationTest` cubre acceso ADMIN, rechazo a CAJA, aislamiento del menú por restaurante, persistencia, respuesta del modelo, derivación por alergias sin invocar al proveedor y checkout conversacional de una entrega.
-- `RagTestChatIntegrationTest.addingDrinkAndExcludingOptionalYucaInOneMessageKeepsTheDeliverySummary` cubre la instrucción compuesta y «quitarle»; `acceptingAnOfferedCustomizationConsultationOpensHumanHandoff` cubre la derivación tras la aceptación.
+- `RagTestChatIntegrationTest` cubre, con el ciclo con funciones y un modelo guionado: acceso ADMIN y rechazo a CAJA, el mismo agente sin llamar a WhatsApp y con el menú de un solo restaurante, la alergia sin modelo con los mensajes siguientes `SKIPPED`, la confirmación desde el formulario del carrito, la retirada de un extra ya agregado con `editar_unidad` y la derivación tras aceptar una consulta.
+- `AgentConversationCasesIntegrationTest` recorre por este endpoint los 10 casos acordados; `ConversationAgentLoopIntegrationTest` cubre el ciclo y la traza. El guion manual está en `docs/guion-prueba-agente.md`.
 
 ## TBD / exclusiones
 

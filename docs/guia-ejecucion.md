@@ -11,6 +11,8 @@
 2. Abrir **Administrador → Pruebas RAG** y escribir una consulta sobre el menú. Esta pantalla usa la misma recuperación RAG y el mismo proveedor configurado en el backend, pero no llama a Meta ni a WhatsApp. «¿Qué tienen?» recupera un resumen verificable del menú; si antes se habló de un ingrediente o plato, reutiliza ese tema.
 3. Para probar una derivación segura, enviar una frase que mencione una alergia. El chat quedará en control humano y el hilo podrá revisarse desde **Abrir en CRM**.
 
+Para recorrer los 10 casos del agente con funciones, seguir [guion-prueba-agente.md](guion-prueba-agente.md). Bajo cada respuesta, «Detalle técnico» muestra funciones, códigos, duración y tokens.
+
 Si el backend responde `LLM_NOT_CONFIGURED`, configurar únicamente la clave del proveedor elegido en el `.env` local y volver a levantar el backend. No pegar esa clave en el chat ni en el repositorio.
 
 La base de datos usa un volumen Docker. Para reiniciar solamente datos ficticios: `docker compose down -v`; esto borra el volumen del proyecto.

@@ -40,7 +40,7 @@ Recibe eventos de WhatsApp Cloud API, valida su autenticidad, deduplica mensajes
 ## Pruebas
 
 - `WhatsAppSignatureVerifierTest`: token, HMAC sobre cuerpo exacto y firma mal formada.
-- `WhatsAppWebhookIntegrationTest`: desafío público, rechazo de firma, persistencia, respuesta, deduplicación, derivación por alergia y arranque del checkout por pedido desde WhatsApp con APIs externas simuladas.
+- `WhatsAppWebhookIntegrationTest`: desafío público, rechazo de firma, persistencia, respuesta y deduplicación, derivación por alergia sin modelo, ciclo con funciones que envía solo la respuesta y enlaza la traza, y reintento tras un fallo del proveedor sin repetir la función ya aplicada.
 
 ## TBD / exclusiones
 

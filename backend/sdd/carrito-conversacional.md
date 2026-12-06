@@ -49,13 +49,8 @@ Convierte una conversación privada en una solicitud real. El carrito persiste p
 ## Pruebas
 
 - `AgentToolExecutorIntegrationTest` cubre las operaciones estructuradas: todo o nada, edición sin duplicar, conservación de datos al quitar o reemplazar, entrega parcial, cambio a retiro, huella del resumen, «sí» corto y confirmación única.- `RagTestChatIntegrationTest.confirmedConversationCartCreatesAPendingOrderForTheRestaurant` cubre agregar, retiro, confirmación y pedido persistido con PostgreSQL real.
-- `RagTestChatIntegrationTest.conversationCollectsFulfillmentDetailsAndUsesItsOwnPhoneBeforeCreatingTheOrder` cubre entrega en una sola respuesta, tarifa fija, teléfono asociado y creación solo después de «confirmar»; `uncertainDeliveryAddressDoesNotSetCheckoutOrCreateOrder` cubre dirección imprecisa. `editsOneUnitSwitchesFromDeliveryToPickupAndOnlyThenCreatesAnOrder` cubre edición sin duplicado, cambio de modalidad, nombre correcto, bloqueo de confirmación falsa y pedido visible.
-- `RagTestChatIntegrationTest.naturalOrderRecognizesAConfiguredRemovableIngredientWithoutCallingTheModel` cubre «encebollado sin cebolla», la opción `REMOVED_INGREDIENT` y que no se delegue la decisión al modelo.
-- `RagTestChatIntegrationTest.naturalOrderAppliesTheRemovalOnlyToItsDishAndAddsTheSecondItem` verifica que la limonada se agregue sin la modificación de cebolla.
-- `RagTestChatIntegrationTest.customizationQuestionsDoNotCreateOrDuplicateCartItems` y `customizationQuestionDuringCheckoutKeepsTheExistingItemAndStep` reproducen consultas de personalización antes y después de iniciar un carrito sin duplicarlo.
-- `RagTestChatIntegrationTest.naturalPreferenceRemovesOnionAndChangingMindReplacesTheCart` verifica la retirada de cebolla y que dos formas de rectificación dejen solo la limonada; `asksFulfillmentFirstAndAcceptsNaturalNameAndPickupTimeTogether` y `deliveryDetailsAcceptNaturalPhraseAfterChoosingTheMode` cubren preguntas frente a órdenes y datos de retiro o entrega escritos naturalmente.
-- `oneMessageEditsAddsAndChoosesDeliveryWithoutDuplicatingTheDish` reproduce tres indicaciones en un mensaje incluso cuando el modelo solo devuelve `EDIT`; `addingOmittedDrinkDuringConfirmationKeepsDeliveryDetailsAndRefreshesSummary` verifica que una rectificación conserva entrega y recalcula el resumen.
-- `addingDrinkAndExcludingOptionalYucaInOneMessageKeepsTheDeliverySummary` cubre limonada y exclusión de yuca en una frase, la repregunta «quitarle» y la conservación de los datos de domicilio.
+- `AgentConversationCasesIntegrationTest` cubre el carrito por conversación: dos unidades con su configuración, entrega con datos completos y resumen, entrega con datos faltantes, quitar una unidad y pasar a retiro conservando el nombre, extra opcional que no se guarda como retirado y una sola solicitud al confirmar.
+- `RagTestChatIntegrationTest.confirmedConversationCartCreatesAPendingOrderForTheRestaurant` cubre la confirmación desde el formulario de ADMIN.
 
 ## TBD / exclusiones
 

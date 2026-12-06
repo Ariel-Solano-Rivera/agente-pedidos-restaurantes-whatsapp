@@ -34,11 +34,10 @@ Recupera hasta cinco platos verificables para enriquecer una respuesta del agent
 
 ## Pruebas
 
-- `RagTestChatIntegrationTest` cubre «hola, ¿qué venden?» con el resumen de Mar Azul y que, después de consultar por pescado, «¿qué tienen?» conserva el tema en vez de mezclar el menú de otro restaurante.
-- La misma prueba cubre una petición libre de almuerzo sin coincidencias textuales y confirma que recibe exclusivamente el menú visible del restaurante.
-- El flujo de integración consulta «algo con pescado» sobre Mar Azul antes de invocar el modelo simulado.
+- `AgentToolExecutorIntegrationTest` cubre `buscar_menu` con coincidencias, sin coincidencias (`SIN_COINCIDENCIAS` con el menú disponible) y como consulta general, y `ver_plato` con extras y retirables del Encebollado ficticio tras V20.
+- El caso 10 de `AgentConversationCasesIntegrationTest` comprueba que el contexto del agente trae el menú vigente con precios y solo de Mar Azul.
 - La suite completa aplica V15 sobre PostgreSQL real mediante Testcontainers.
-- `RagTestChatIntegrationTest.removableIngredientsAnswerUsesCurrentMenuAndIncludesFish` comprueba el Encebollado ficticio tras V20 y la respuesta desde hechos vigentes sin invocar al modelo.
+- Las pruebas del tema reciente («¿qué tienen?» tras preguntar por pescado) y del atajo que listaba retirables sin modelo se retiraron en el paso d: ese comportamiento solo existe en el modo temporal `legacy` y se elimina en el paso e.
 
 ## TBD / exclusiones
 
