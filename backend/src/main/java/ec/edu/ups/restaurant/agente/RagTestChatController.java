@@ -77,7 +77,8 @@ public class RagTestChatController {
   @PostMapping("/{id}/messages")
   public Mono<ChatState> send(@PathVariable UUID id, @Valid @RequestBody Input input, @AuthenticationPrincipal AppPrincipal user) {
     String body = input.body().trim();
-    return Tenant.restaurantId().flatMap(restaurantId -> testConversation(restaurantId, id)
+    // El turno completo va en orden por conversación; el modo de control se lee dentro del turno.
+    return Tenant.restaurantId().flatMap(restaurantId -> agent.exclusive(id, () -> testConversation(restaurantId, id)
       .flatMap(conversation -> insertInbound(restaurantId, conversation, body, user.id())
         .flatMap(inbound -> {
           if ("HUMAN".equals(inbound.conversation().controlMode())) {
@@ -89,7 +90,7 @@ public class RagTestChatController {
               .flatMap(replyId -> agent.recordReply(restaurantId, id, inbound.id(), replyId, reply))
               .then(mark(inbound.id(), reply.status(), null))
               .then(state(restaurantId, id)));
-        })));
+        }))));
   }
 
   @PostMapping("/{id}/cart/items")

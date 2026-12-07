@@ -35,6 +35,17 @@ backend/sdd/
 - Si el cambio cruza frontend y backend, actualizar ambos SDD y `docs/contratos-api.md` cuando varíen entradas, salidas, errores o permisos. Mantener `TBD` con una pregunta concreta en vez de inventar una decisión.
 - El SDD describe la implementación verificada: propósito, fuente, actores, contratos/estados visibles, validaciones, efectos de datos, dependencias, pruebas y exclusiones. No duplica el informe ni contradice sus reglas.
 
+**Última sincronización SDD (vigente, casos difíciles del agente):** 2026-12-06 — Corrige ocho fallas del agente con funciones:
+- Después de un pedido enviado, agregar platos abre un pedido nuevo en la misma conversación (`startNextOrder`, aviso `PEDIDO_ANTERIOR_ENVIADO`).
+- La hora de retiro se valida contra los horarios: un día sin horario o cerrado da `HORA_FUERA_DE_HORARIO`.
+- Una dirección sin número, vía, sector ni intersección da `DIRECCION_IMPRECISA`.
+- Nueva función `estado_pedido` mediante `OrderReportingService`.
+- La detección de alergias compara palabras completas y reconoce reacciones como hinchazón, ronchas o «me hace daño».
+- Las indicaciones de preparación configuradas se guardan por unidad.
+- Los turnos de una misma conversación se procesan en orden en ambos canales (`ConversationLocks`).
+
+Sin migraciones (`backend/sdd/conversacion-agente.md`, `carrito-conversacional.md`, `operacion.md`, `whatsapp.md`, `pruebas-rag.md`, `index.md`; `frontend/sdd/carrito-conversacional.md`; `docs/contratos-api.md`, `docs/guion-prueba-agente.md`).
+
 **Última sincronización SDD (vigente, retiro del orquestador por palabras clave):** 2026-12-06 — Paso e. Se eliminan `ConversationIntentService`, `ConversationAgentService`, `MenuQuestionIntent`, los métodos `reply` e `interpret` del puerto y el adaptador, la decisión JSON `QUERY|ADD|…`, `ToolResult` y los métodos del carrito que devolvían frases o analizaban texto libre (`tryHandleNaturalOrder`, `tryHandleNaturalCheckout`, `applyPlanned…`, `excludeOptionalExtra` y afines). También se retira el modo temporal `app.agent.mode`. `ConversationResponseService` conserva solo la derivación por alergias y el traspaso a una persona. `CloudLanguageModelAdapterTest` se elimina: sus pruebas vigentes pasan a `ToolCallingAdapterTest`. **TBD:** la reutilización del tema reciente en `MenuRagService` ya no se ejerce (`backend/sdd/conversacion-agente.md`, `carrito-conversacional.md`, `menu-rag.md`, `pruebas-rag.md`, `whatsapp.md`, `index.md`; `frontend/sdd/carrito-conversacional.md`; `docs/contratos-api.md`).
 
 **Última sincronización SDD (vigente, pruebas del agente con funciones):** 2026-12-06 — Paso d. `AgentConversationCasesIntegrationTest` recorre los 10 casos acordados por Pruebas RAG con un modelo guionado (`ScriptedModel`). `RagTestChatIntegrationTest` conserva 6 pruebas sobre el ciclo (permisos, aislamiento, alergia, formulario, extra ya agregado y derivación) y `WhatsAppWebhookIntegrationTest` pasa al ciclo con envío solo de la respuesta y reintento sin repetir funciones. Se retiran 24 pruebas de Pruebas RAG y 2 del webhook que fijaban decisiones por palabras clave; las cubren los casos y las pruebas de funciones y del ciclo. Guion manual en `docs/guion-prueba-agente.md` (`backend/sdd/conversacion-agente.md`, `pruebas-rag.md`, `carrito-conversacional.md`, `menu-rag.md`, `whatsapp.md`, `intervencion-humana.md`, `index.md`; `docs/guia-ejecucion.md`).

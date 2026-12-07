@@ -12,6 +12,7 @@ import ec.edu.ups.restaurant.agente.ConversationCartService.CatalogVariant;
 import ec.edu.ups.restaurant.agente.ConversationCartService.FulfillmentInput;
 import ec.edu.ups.restaurant.common.ApiException;
 import ec.edu.ups.restaurant.menurag.MenuRagService;
+import ec.edu.ups.restaurant.pedidos.OrderReportingService;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.Normalizer;
@@ -57,12 +58,14 @@ public class AgentToolExecutor {
   private final ConversationCartService carts;
   private final MenuRagService menu;
   private final ConversationResponseService responses;
+  private final OrderReportingService orders;
   private final ObjectMapper mapper = new ObjectMapper();
 
-  public AgentToolExecutor(ConversationCartService carts, MenuRagService menu, ConversationResponseService responses) {
+  public AgentToolExecutor(ConversationCartService carts, MenuRagService menu, ConversationResponseService responses, OrderReportingService orders) {
     this.carts = carts;
     this.menu = menu;
     this.responses = responses;
+    this.orders = orders;
   }
 
   public Mono<ToolExecution> execute(ToolContext context, String name, String arguments) {
@@ -81,7 +84,8 @@ public class AgentToolExecutor {
       case "agregar_unidades" -> addUnits(context, array(args, "items"), false);
       case "reemplazar_carrito" -> addUnits(context, array(args, "items"), true);
       case "editar_unidad" -> editUnit(context, integer(args, "unidad"), strings(args, "agregar_extras"),
-          strings(args, "quitar_extras"), strings(args, "sin"), strings(args, "restaurar"));
+          strings(args, "quitar_extras"), strings(args, "sin"), strings(args, "restaurar"),
+          strings(args, "agregar_instrucciones"), strings(args, "quitar_instrucciones"));
       case "quitar_unidades" -> removeUnits(context, integers(args, "unidades"));
       case "registrar_entrega" -> registerFulfillment(context, nullable(args, "modalidad"), nullable(args, "nombre"),
           nullable(args, "direccion"), nullable(args, "referencia"), nullable(args, "hora_retiro"));
@@ -89,6 +93,7 @@ public class AgentToolExecutor {
       case "confirmar_pedido" -> confirm(context);
       case "derivar_a_persona" -> handoff(context, text(args, "motivo"));
       case "estado_operativo" -> operationalState(context);
+      case "estado_pedido" -> orderStatus(context);
       default -> Mono.just(ToolExecution.of(AgentToolResult.failure("FUNCION_DESCONOCIDA", Map.of(), List.of())));
     };
   }
@@ -131,6 +136,7 @@ public class AgentToolExecutor {
                 "disponible", variant.available())).toList(),
             "extras", dish.extras().stream().map(extra -> compact("nombre", extra.name(), "recargo", money(extra.surcharge()))).toList(),
             "retirables", dish.removableIngredients().stream().map(CatalogOption::name).toList(),
+            "indicaciones", names(dish.instructions()),
             "disponible", sellable(dish));
         return ToolExecution.of(AgentToolResult.success("OK", Map.of("plato", data)));
       });
@@ -141,31 +147,38 @@ public class AgentToolExecutor {
     if (items.isEmpty()) throw new InvalidArguments("items");
     return Mono.zip(carts.catalog(context.restaurantId()), carts.cart(context.restaurantId(), context.conversationId())).flatMap(values -> {
       Cart before = values.getT2();
-      if ("SUBMITTED".equals(before.status())) return Mono.just(ToolExecution.of(AgentToolResult.failure("CARRITO_ENVIADO", Map.of(), List.of())));
       Resolved resolved = resolve(values.getT1(), items);
       if (!resolved.errors().isEmpty()) {
         return Mono.just(ToolExecution.of(AgentToolResult.failure(resolved.errors().getFirst().codigo(), Map.of(), resolved.errors())));
       }
-      int previousMax = replace ? 0 : before.items().stream().mapToInt(CartItem::unitNumber).max().orElse(0);
-      Mono<Cart> change = replace ? carts.replaceUnits(context.restaurantId(), context.conversationId(), resolved.items())
-          : carts.addUnits(context.restaurantId(), context.conversationId(), resolved.items());
-      return change.zipWith(carts.operationalState(context.restaurantId())).flatMap(after -> {
-        List<Map<String, Object>> notices = new ArrayList<>(resolved.notices());
-        if (after.getT2().receptionPaused()) notices.add(Map.of("codigo", "RECEPCION_PAUSADA"));
-        List<Integer> added = after.getT1().items().stream().map(CartItem::unitNumber).filter(number -> number > previousMax).toList();
-        return withView(context, after.getT1(), view -> {
-          Map<String, Object> data = new LinkedHashMap<>();
-          data.put("carrito", view);
-          data.put(replace ? "unidades_nuevas" : "unidades_agregadas", added);
-          if (!notices.isEmpty()) data.put("avisos", notices);
-          return AgentToolResult.success("OK", data);
+      boolean submitted = "SUBMITTED".equals(before.status());
+      // Un pedido ya enviado no se modifica: agregar platos después de enviarlo abre un pedido nuevo en la misma conversación.
+      Mono<java.util.Optional<UUID>> restart = submitted
+          ? carts.startNextOrder(context.restaurantId(), context.conversationId()).map(java.util.Optional::of).defaultIfEmpty(java.util.Optional.empty())
+          : Mono.just(java.util.Optional.empty());
+      int previousMax = replace || submitted ? 0 : before.items().stream().mapToInt(CartItem::unitNumber).max().orElse(0);
+      return restart.flatMap(previous -> {
+        Mono<Cart> change = replace ? carts.replaceUnits(context.restaurantId(), context.conversationId(), resolved.items())
+            : carts.addUnits(context.restaurantId(), context.conversationId(), resolved.items());
+        return change.zipWith(carts.operationalState(context.restaurantId())).flatMap(after -> {
+          List<Map<String, Object>> notices = new ArrayList<>(resolved.notices());
+          previous.ifPresent(order -> notices.add(notice("PEDIDO_ANTERIOR_ENVIADO", null, orderCode(order))));
+          if (after.getT2().receptionPaused()) notices.add(Map.of("codigo", "RECEPCION_PAUSADA"));
+          List<Integer> added = after.getT1().items().stream().map(CartItem::unitNumber).filter(number -> number > previousMax).toList();
+          return withView(context, after.getT1(), view -> {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("carrito", view);
+            data.put(replace ? "unidades_nuevas" : "unidades_agregadas", added);
+            if (!notices.isEmpty()) data.put("avisos", notices);
+            return AgentToolResult.success("OK", data);
+          });
         });
       });
     });
   }
 
   private Mono<ToolExecution> editUnit(ToolContext context, int unit, List<String> addExtras, List<String> dropExtras,
-      List<String> without, List<String> restore) {
+      List<String> without, List<String> restore, List<String> addInstructions, List<String> dropInstructions) {
     return Mono.zip(carts.catalog(context.restaurantId()), carts.cart(context.restaurantId(), context.conversationId())).flatMap(values -> {
       Cart cart = values.getT2();
       if ("SUBMITTED".equals(cart.status())) return Mono.just(ToolExecution.of(AgentToolResult.failure("CARRITO_ENVIADO", Map.of(), List.of())));
@@ -176,14 +189,17 @@ public class AgentToolExecutor {
       if (dish == null) return Mono.just(ToolExecution.of(AgentToolResult.failure("NO_DISPONIBLE", Map.of(), List.of())));
       Set<String> hasExtras = new java.util.HashSet<>();
       Set<String> removedNow = new java.util.HashSet<>();
+      Set<String> instructionsNow = new java.util.HashSet<>();
       item.options().forEach(option -> {
         if ("EXTRA".equals(option.type())) hasExtras.add(normalize(option.name()));
         if ("REMOVED_INGREDIENT".equals(option.type())) removedNow.add(normalize(option.name()));
+        if ("INSTRUCTION".equals(option.type())) instructionsNow.add(normalize(option.name()));
       });
       List<ToolError> errors = new ArrayList<>();
       List<Map<String, Object>> notices = new ArrayList<>();
       List<UUID> addExtraIds = new ArrayList<>();
       List<UUID> addRemovedIds = new ArrayList<>();
+      List<UUID> addInstructionIds = new ArrayList<>();
       List<UUID> dropIds = new ArrayList<>();
       for (String name : addExtras) {
         CatalogOption extra = match(name, dish.extras(), CatalogOption::name).found();
@@ -213,11 +229,20 @@ public class AgentToolExecutor {
         if (removable == null) errors.add(new ToolError("OPCION_NO_PERMITIDA", null, "restaurar", name, names(dish.removableIngredients())));
         else if (removedNow.contains(normalize(removable.name()))) dropIds.add(removable.id());
       }
+      for (String name : addInstructions) {
+        CatalogOption instruction = match(name, dish.instructions(), CatalogOption::name).found();
+        if (instruction == null) errors.add(new ToolError("OPCION_NO_PERMITIDA", null, "agregar_instrucciones", name, names(dish.instructions())));
+        else if (!instructionsNow.contains(normalize(instruction.name()))) addInstructionIds.add(instruction.id());
+      }
+      for (String name : dropInstructions) {
+        CatalogOption instruction = match(name, dish.instructions(), CatalogOption::name).found();
+        if (instruction != null && instructionsNow.contains(normalize(instruction.name()))) dropIds.add(instruction.id());
+      }
       if (!errors.isEmpty()) return Mono.just(ToolExecution.of(AgentToolResult.failure(errors.getFirst().codigo(), Map.of(), errors)));
-      if (addExtraIds.isEmpty() && addRemovedIds.isEmpty() && dropIds.isEmpty()) {
+      if (addExtraIds.isEmpty() && addRemovedIds.isEmpty() && addInstructionIds.isEmpty() && dropIds.isEmpty()) {
         return withView(context, cart, view -> AgentToolResult.success("SIN_CAMBIOS", data(view, notices)));
       }
-      return carts.editUnit(context.restaurantId(), context.conversationId(), unit, addExtraIds, addRemovedIds, dropIds)
+      return carts.editUnit(context.restaurantId(), context.conversationId(), unit, addExtraIds, addRemovedIds, addInstructionIds, dropIds)
           .flatMap(after -> withView(context, after, view -> AgentToolResult.success("OK", data(view, notices))));
     });
   }
@@ -247,9 +272,15 @@ public class AgentToolExecutor {
     return carts.registerFulfillment(context.restaurantId(), context.conversationId(), new FulfillmentInput(normalizedMode, name, address, reference, hour))
         .flatMap(outcome -> {
           if (!outcome.errors().isEmpty()) {
-            List<ToolError> errors = outcome.errors().stream().map(error -> new ToolError(error.code(), null, error.field(), error.value(),
-                "ENTREGA_NO_DISPONIBLE".equals(error.code()) ? List.of("RETIRO") : null)).toList();
-            return Mono.just(ToolExecution.of(AgentToolResult.failure(errors.getFirst().codigo(), Map.of(), errors)));
+            return carts.operationalState(context.restaurantId()).map(state -> {
+              List<ToolError> errors = outcome.errors().stream().map(error -> new ToolError(error.code(), null, error.field(), error.value(),
+                  switch (error.code()) {
+                    case "ENTREGA_NO_DISPONIBLE" -> List.of("RETIRO");
+                    case "HORA_FUERA_DE_HORARIO" -> state.openingHours();
+                    default -> null;
+                  })).toList();
+              return ToolExecution.of(AgentToolResult.failure(errors.getFirst().codigo(), Map.of(), errors));
+            });
           }
           List<String> missing = ConversationCartService.missing(outcome.cart());
           return withView(context, outcome.cart(), view -> missing.isEmpty()
@@ -288,6 +319,33 @@ public class AgentToolExecutor {
     return responses.handoff(context.restaurantId(), context.conversationId(), "Derivación del agente: " + safe,
             "El agente pidió atención del personal durante la conversación.")
         .thenReturn(new ToolExecution(AgentToolResult.success("DERIVADO", Map.of()), null, true));
+  }
+
+  /** Estado real de los pedidos recientes del cliente de esta conversación, del mismo restaurante. */
+  private Mono<ToolExecution> orderStatus(ToolContext context) {
+    return Mono.zip(carts.conversationCustomerId(context.restaurantId(), context.conversationId()), carts.restaurantZone(context.restaurantId()))
+        .flatMap(values -> orders.customerHistory(context.restaurantId(), values.getT1()).map(history -> {
+          if (history.recent().isEmpty()) return ToolExecution.of(AgentToolResult.success("SIN_PEDIDOS", Map.of()));
+          List<Map<String, Object>> recent = history.recent().stream().limit(3).map(order -> compact(
+              "pedido", order.publicCode(), "estado", orderState(order.status()), "total", money(order.total()),
+              "creado", order.createdAt().atZoneSameInstant(values.getT2()).format(DateTimeFormatter.ofPattern("dd/MM HH:mm")))).toList();
+          return ToolExecution.of(AgentToolResult.success("OK", Map.of("pedidos", recent)));
+        }))
+        .defaultIfEmpty(ToolExecution.of(AgentToolResult.success("SIN_PEDIDOS", Map.of())));
+  }
+
+  static String orderState(String status) {
+    return switch (status == null ? "" : status) {
+      case "PENDING_DECISION" -> "PENDIENTE_DE_ACEPTACION";
+      case "ACCEPTED" -> "ACEPTADO";
+      case "PREPARING" -> "EN_PREPARACION";
+      case "READY" -> "LISTO";
+      case "COMPLETED" -> "COMPLETADO";
+      case "REJECTED" -> "RECHAZADO";
+      case "CANCELLED" -> "CANCELADO";
+      case "EXPIRED" -> "VENCIDO";
+      default -> "DESCONOCIDO";
+    };
   }
 
   private Mono<ToolExecution> operationalState(ToolContext context) {
@@ -369,7 +427,13 @@ public class AgentToolExecutor {
           errors.add(new ToolError("OPCION_NO_PERMITIDA", index, "sin", name, names(dish.removableIngredients())));
         }
       }
-      resolved.add(new AddItem(variant.id(), quantity, extras, removed, List.of()));
+      List<UUID> instructions = new ArrayList<>();
+      for (String name : strings(item, "instrucciones")) {
+        CatalogOption instruction = match(name, dish.instructions(), CatalogOption::name).found();
+        if (instruction == null) errors.add(new ToolError("OPCION_NO_PERMITIDA", index, "instrucciones", name, names(dish.instructions())));
+        else if (!instructions.contains(instruction.id())) instructions.add(instruction.id());
+      }
+      resolved.add(new AddItem(variant.id(), quantity, extras, removed, instructions));
     }
     return new Resolved(resolved, errors, notices);
   }
@@ -468,6 +532,8 @@ public class AgentToolExecutor {
       List<String> without = item.options().stream().filter(option -> "REMOVED_INGREDIENT".equals(option.type())).map(option -> option.name()).toList();
       if (!extras.isEmpty()) unit.put("extras", extras);
       if (!without.isEmpty()) unit.put("sin", without);
+      List<String> instructions = item.options().stream().filter(option -> "INSTRUCTION".equals(option.type())).map(option -> option.name()).toList();
+      if (!instructions.isEmpty()) unit.put("indicaciones", instructions);
       unit.put("subtotal", money(item.subtotal()));
       return unit;
     }).toList());
@@ -483,6 +549,7 @@ public class AgentToolExecutor {
       view.put("hora_retiro", local.format(HOUR));
       view.put("dia_retiro", local.toLocalDate().equals(LocalDate.now(zone)) ? "hoy" : "mañana");
     }
+    if ("SUBMITTED".equals(cart.status())) view.put("pedido", orderCode(cart.submittedOrderId()));
     List<String> missing = ConversationCartService.missing(cart);
     if (!missing.isEmpty() && !"SUBMITTED".equals(cart.status())) view.put("faltan", missing);
     return view;

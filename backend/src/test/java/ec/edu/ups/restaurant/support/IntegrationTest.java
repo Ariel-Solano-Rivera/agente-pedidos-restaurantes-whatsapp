@@ -61,4 +61,14 @@ public abstract class IntegrationTest {
   }
 
   protected static String key() { return UUID.randomUUID().toString(); }
+
+  /**
+   * Garantiza horario de 08:00 a 22:00 los días que no tengan uno, para que una hora de retiro como 13:30 sea válida
+   * cualquier día que corran las pruebas. No altera los horarios ya sembrados.
+   */
+  protected void openEveryDay(UUID restaurantId) {
+    db.sql("INSERT INTO opening_hours(id,restaurante_id,day_of_week,opens_at,closes_at) SELECT gen_random_uuid(),:r,d,'08:00','22:00' "
+        + "FROM generate_series(0,6) d WHERE NOT EXISTS (SELECT 1 FROM opening_hours h WHERE h.restaurante_id=:r AND h.day_of_week=d)")
+      .bind("r", restaurantId).fetch().rowsUpdated().block();
+  }
 }

@@ -2,7 +2,7 @@ package ec.edu.ups.restaurant.agente;
 
 import java.text.Normalizer;
 import java.util.Locale;
-import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.UUID;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Service;
@@ -12,7 +12,15 @@ import reactor.core.publisher.Mono;
 /** Reglas comunes antes de generar una respuesta, independientes del canal que entregue el mensaje. */
 @Service
 public class ConversationResponseService {
-  private static final Set<String> ALLERGY_MARKERS = Set.of("alerg", "intoleran", "celiac", "gluten", "lactosa", "anafil", "mani");
+  /**
+   * Palabras completas sobre alergias o reacciones al comer, sobre texto sin acentos ni signos. Se comparan por palabra
+   * para no derivar por fragmentos como «mani» dentro de «humanidad».
+   */
+  private static final Pattern ALLERGY = Pattern.compile("\\b(alerg\\w*|intoleran\\w*|celiac\\w*|anafila\\w*|gluten|lactosa|mani|manies"
+      + "|cacahuate\\w*|urticaria|roncha\\w*|hinchazon|hinchad[oa]s?|picazon|comezon|intoxic\\w*|epipen"
+      + "|reaccion(es)? (alergica|a)\\w*)\\b"
+      + "|\\b(me|se me|le|se le) (hincha|hinchan|hincho|hinche|inflama|inflaman|brota|brotan)\\b"
+      + "|\\bme (hace|hacen|hizo) (dano|mal)\\b|\\bno (tolero|toleramos|tolera)\\b|\\b(me pica|se me cierra) la garganta\\b");
   private static final String ALLERGY_RESPONSE = "Gracias por avisarnos. Para tu seguridad, una persona del restaurante revisará tu consulta antes de continuar.";
 
   private final DatabaseClient db;
@@ -44,9 +52,9 @@ public class ConversationResponseService {
         .then());
   }
 
-  private static boolean mentionsAllergy(String text) {
+  static boolean mentionsAllergy(String text) {
     String normalized = Normalizer.normalize(text == null ? "" : text, Normalizer.Form.NFD).replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT);
-    return ALLERGY_MARKERS.stream().anyMatch(normalized::contains);
+    return ALLERGY.matcher(normalized.replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ")).find();
   }
 
   public record Outcome(String body, String status) {}

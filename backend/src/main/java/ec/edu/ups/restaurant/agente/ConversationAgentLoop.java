@@ -63,6 +63,7 @@ public class ConversationAgentLoop {
   private final LanguageModelProperties llm;
   private final DatabaseClient db;
   private final ObjectMapper mapper = new ObjectMapper();
+  private final ConversationLocks locks = new ConversationLocks();
   private final String guide;
 
   public ConversationAgentLoop(LanguageModelPort model, AgentToolExecutor tools, ConversationCartService carts,
@@ -84,6 +85,14 @@ public class ConversationAgentLoop {
     } catch (IOException missing) {
       throw new IllegalStateException("No se encontró la guía del agente", missing);
     }
+  }
+
+  /**
+   * Ejecuta un turno completo del canal (guardar el mensaje, responder y guardar la respuesta) en orden respecto de
+   * otros mensajes de la misma conversación, para que dos mensajes seguidos no intercalen cambios en el carrito.
+   */
+  public <T> Mono<T> exclusive(UUID conversationId, java.util.function.Supplier<Mono<T>> turn) {
+    return locks.run(conversationId, turn);
   }
 
   public Mono<Reply> respond(UUID restaurantId, UUID conversationId, UUID messageId, String customerName, String text) {
@@ -273,12 +282,17 @@ public class ConversationAgentLoop {
           .map(extra -> extra.name() + " +$" + money(extra.surcharge())).collect(Collectors.joining(", ")));
       if (!dish.removableIngredients().isEmpty()) line.append(" | se puede quitar: ").append(dish.removableIngredients().stream()
           .map(ConversationCartService.CatalogOption::name).collect(Collectors.joining(", ")));
+      if (!dish.instructions().isEmpty()) line.append(" | indicaciones: ").append(dish.instructions().stream()
+          .map(ConversationCartService.CatalogOption::name).collect(Collectors.joining(", ")));
       return line.toString();
     }).collect(Collectors.joining("\n"));
   }
 
   private Mono<List<String>> history(UUID restaurantId, UUID conversationId, UUID messageId) {
-    return db.sql("SELECT author_type,body FROM conversation_message WHERE restaurante_id=:r AND conversation_id=:c AND id<>:m ORDER BY created_at DESC,id DESC LIMIT 12")
+    // Excluye mensajes del cliente posteriores al actual: pertenecen a turnos que todavía esperan su respuesta.
+    return db.sql("SELECT author_type,body FROM conversation_message WHERE restaurante_id=:r AND conversation_id=:c AND id<>:m "
+            + "AND NOT (author_type='CUSTOMER' AND created_at > COALESCE((SELECT created_at FROM conversation_message WHERE id=:m AND restaurante_id=:r), now())) "
+            + "ORDER BY created_at DESC,id DESC LIMIT 12")
         .bind("r", restaurantId).bind("c", conversationId).bind("m", messageId)
         .map((row, meta) -> {
           String author = switch (row.get("author_type", String.class)) {

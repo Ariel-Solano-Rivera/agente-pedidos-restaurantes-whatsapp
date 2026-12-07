@@ -37,9 +37,10 @@ public class WhatsAppWebhookService {
   private Mono<Void> accept(IncomingMessage incoming) {
     return resolveChannel(incoming.phoneNumberId(), incoming.businessAccountId())
       .flatMap(channel -> claim(channel, incoming))
-      .flatMap(receipt -> {
-        if (receipt.duplicate()) return Mono.empty();
-        if ("HUMAN".equals(receipt.controlMode())) return mark(receipt.messageId(), "SKIPPED", null);
+      .flatMap(receipt -> receipt.duplicate() ? Mono.<Void>empty()
+        // Mensajes seguidos de la misma conversación se procesan en orden; el control humano se vuelve a leer en el turno.
+        : agent.exclusive(receipt.conversationId(), () -> controlMode(receipt).flatMap(mode -> {
+        if ("HUMAN".equals(mode)) return mark(receipt.messageId(), "SKIPPED", null);
         if (!"text".equals(incoming.type())) {
           return handoff(receipt, "Mensaje no textual", "El cliente envió contenido de tipo " + incoming.type() + ".")
             .then(dispatch(receipt, "Por ahora solo puedo leer mensajes de texto. Te comunicaré con una persona del restaurante.", "HANDOFF"));
@@ -47,7 +48,12 @@ public class WhatsAppWebhookService {
         return agent.respond(receipt.restaurantId(), receipt.conversationId(), receipt.messageId(), receipt.customerName(), incoming.text())
           .onErrorResume(error -> mark(receipt.messageId(), "FAILED_RETRYABLE", errorCode(error)).then(Mono.error(error)))
           .flatMap(reply -> dispatch(receipt, reply.body(), reply.status(), reply));
-      });
+      })));
+  }
+
+  private Mono<String> controlMode(Receipt receipt) {
+    return db.sql("SELECT control_mode FROM conversation WHERE id=:c AND restaurante_id=:r").bind("c", receipt.conversationId()).bind("r", receipt.restaurantId())
+      .map((row, metadata) -> row.get("control_mode", String.class)).one().defaultIfEmpty(receipt.controlMode());
   }
 
   private Mono<Channel> resolveChannel(String phoneNumberId, String businessAccountId) {

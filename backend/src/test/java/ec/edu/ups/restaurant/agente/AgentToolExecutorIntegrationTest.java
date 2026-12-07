@@ -9,6 +9,7 @@ import ec.edu.ups.restaurant.support.IntegrationTest;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
@@ -21,6 +22,11 @@ class AgentToolExecutorIntegrationTest extends IntegrationTest {
 
   @Autowired AgentToolExecutor executor;
   @Autowired ConversationCartService carts;
+
+  @BeforeEach
+  void openEveryDay() {
+    openEveryDay(MAR_AZUL);
+  }
 
   @Test
   void addsDifferentlyConfiguredUnitsInOneCall() {
@@ -223,8 +229,64 @@ class AgentToolExecutorIntegrationTest extends IntegrationTest {
     assertThat(again.result().codigo()).isEqualTo("YA_CONFIRMADO");
     assertThat(again.result().datos().get("pedido")).isEqualTo(created.result().datos().get("pedido"));
     assertThat(orders()).isEqualTo(before + 1);
-    assertThat(call(explicit, "agregar_unidades", """
-        {"items":[{"plato":"Limonada","variante":null,"cantidad":1,"extras":[],"sin":[]}]}""").result().codigo()).isEqualTo("CARRITO_ENVIADO");
+
+    ToolExecution status = call(next(first, "¿ya está listo mi pedido?"), "estado_pedido", "{}");
+    assertThat(status.result().codigo()).isEqualTo("OK");
+    assertThat(map(((List<?>) status.result().datos().get("pedidos")).getFirst()))
+        .containsEntry("pedido", created.result().datos().get("pedido")).containsEntry("estado", "PENDIENTE_DE_ACEPTACION");
+
+    // El mismo chat puede hacer un pedido nuevo; el anterior queda intacto en Pedidos.
+    assertThat(call(explicit, "quitar_unidades", "{\"unidades\":[1]}").result().codigo()).isEqualTo("CARRITO_ENVIADO");
+    ToolExecution nextOrder = call(next(first, "quiero otra limonada"), "agregar_unidades", """
+        {"items":[{"plato":"Limonada","variante":null,"cantidad":1,"extras":[],"sin":[]}]}""");
+    assertThat(nextOrder.result().codigo()).isEqualTo("OK");
+    assertThat(nextOrder.result().datos().get("avisos")).asList().singleElement()
+        .satisfies(notice -> assertThat(map(notice)).containsEntry("codigo", "PEDIDO_ANTERIOR_ENVIADO").containsEntry("valor", created.result().datos().get("pedido")));
+    assertThat(cart(nextOrder)).containsEntry("estado", "ABIERTO").doesNotContainKeys("nombre", "modalidad", "pedido");
+    assertThat(units(nextOrder)).extracting(unit -> unit.get("unidad")).containsExactly(1);
+    assertThat(orders()).isEqualTo(before + 1);
+  }
+
+  @Test
+  void pickupOutsideOpeningHoursAndVagueAddressesAreRejectedWithoutChanges() {
+    ToolContext context = context(ADMIN, MAR_AZUL, "Una limonada para retirar a las 3 de la mañana");
+    call(context, "agregar_unidades", """
+        {"items":[{"plato":"Limonada","variante":null,"cantidad":1,"extras":[],"sin":[]}]}""");
+
+    ToolExecution night = call(context, "registrar_entrega", """
+        {"modalidad":"RETIRO","nombre":"Ana","direccion":null,"referencia":null,"hora_retiro":"03:00"}""");
+    assertThat(night.result().codigo()).isEqualTo("HORA_FUERA_DE_HORARIO");
+    assertThat(night.result().errores().getFirst().candidatos()).isNotEmpty();
+    assertThat(map(call(context, "ver_carrito", "{}").result().datos().get("carrito"))).doesNotContainKeys("hora_retiro", "nombre", "modalidad");
+
+    ToolExecution vague = call(context, "registrar_entrega", """
+        {"modalidad":"ENTREGA","nombre":"Ana","direccion":"a mi casa","referencia":null,"hora_retiro":null}""");
+    assertThat(vague.result().codigo()).isEqualTo("DIRECCION_IMPRECISA");
+    ToolExecution precise = call(context, "registrar_entrega", """
+        {"modalidad":"ENTREGA","nombre":"Ana","direccion":"Calle Larga 7-45 y Benigno Malo","referencia":null,"hora_retiro":null}""");
+    assertThat(precise.result().codigo()).isEqualTo("LISTO_PARA_CONFIRMAR");
+  }
+
+  @Test
+  void configuredPreparationInstructionsAreKeptPerUnitAndOthersAreRejected() {
+    ToolContext context = context(ADMIN, MAR_AZUL, "Un encebollado con ají aparte");
+    ToolExecution added = call(context, "agregar_unidades", """
+        {"items":[{"plato":"Encebollado clásico","variante":null,"cantidad":1,"extras":[],"sin":[],"instrucciones":["ají aparte"]}]}""");
+    assertThat(added.result().codigo()).isEqualTo("OK");
+    assertThat(units(added).getFirst().get("indicaciones")).isEqualTo(List.of("Ají aparte"));
+
+    ToolExecution unknown = call(context, "agregar_unidades", """
+        {"items":[{"plato":"Encebollado clásico","variante":null,"cantidad":1,"extras":[],"sin":[],"instrucciones":["bien cocido"]}]}""");
+    assertThat(unknown.result().codigo()).isEqualTo("OPCION_NO_PERMITIDA");
+    assertThat(unknown.result().errores().getFirst().candidatos()).containsExactly("Ají aparte");
+
+    ToolExecution removed = call(context, "editar_unidad", """
+        {"unidad":1,"agregar_extras":[],"quitar_extras":[],"sin":[],"restaurar":[],"agregar_instrucciones":[],"quitar_instrucciones":["ají aparte"]}""");
+    assertThat(units(removed).getFirst()).doesNotContainKey("indicaciones");
+    assertThat(units(removed)).hasSize(1);
+    assertThat(map(call(context, "ver_plato", "{\"plato\":\"encebollado\"}").result().datos().get("plato")).get("indicaciones"))
+        .isEqualTo(List.of("Ají aparte"));
+    assertThat(call(context, "estado_pedido", "{}").result().codigo()).isEqualTo("SIN_PEDIDOS");
   }
 
   @Test

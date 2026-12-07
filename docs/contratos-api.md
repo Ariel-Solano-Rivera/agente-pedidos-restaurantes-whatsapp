@@ -59,21 +59,22 @@ El panel nunca calcula precios, totales, permisos ni transiciones. Operaciones m
 
 ## Funciones del agente (contrato interno)
 
-El modelo solo puede pedir estas funciones; no son endpoints HTTP. El backend toma restaurante, conversación, mensaje, `correlation_id` y texto del cliente del canal autenticado. Ningún argumento los contiene. Todas devuelven `{ok, codigo, datos, errores[{codigo, item?, campo?, valor?, candidatos?}]}` con datos verificados y sin frases para el cliente. Los importes son cadenas con dos decimales. Un ítem es `{plato, variante|null, cantidad 1–20, extras[], sin[]}`.
+El modelo solo puede pedir estas funciones; no son endpoints HTTP. El backend toma restaurante, conversación, mensaje, `correlation_id` y texto del cliente del canal autenticado. Ningún argumento los contiene. Todas devuelven `{ok, codigo, datos, errores[{codigo, item?, campo?, valor?, candidatos?}]}` con datos verificados y sin frases para el cliente. Los importes son cadenas con dos decimales. Un ítem es `{plato, variante|null, cantidad 1–20, extras[], sin[], instrucciones[]}`; `instrucciones` solo admite las indicaciones configuradas en el plato.
 
 | Función | Argumentos | Códigos |
 |---|---|---|
 | `buscar_menu` | `consulta` | `OK` con `platos`; `SIN_COINCIDENCIAS` con `menu_disponible` |
 | `ver_plato` | `plato` | `OK` con variantes, precios, disponibilidad, extras y retirables; `PLATO_NO_ENCONTRADO`, `PLATO_AMBIGUO` |
 | `ver_carrito` | ninguno | `OK` con unidades numeradas, total, datos de entrega o retiro y `faltan` |
-| `agregar_unidades` | `items[]` | `OK` con `unidades_agregadas` y `avisos` (`EXTRA_NO_INCLUIDO`, `RECEPCION_PAUSADA`); `PLATO_NO_ENCONTRADO`, `PLATO_AMBIGUO`, `VARIANTE_REQUERIDA`, `NO_DISPONIBLE`, `OPCION_NO_PERMITIDA`, `CANTIDAD_INVALIDA`, `CARRITO_ENVIADO`. Todo o nada |
-| `editar_unidad` | `unidad`, `agregar_extras[]`, `quitar_extras[]`, `sin[]`, `restaurar[]` | `OK`, `SIN_CAMBIOS`, `UNIDAD_NO_ENCONTRADA` (candidatos «n: plato»), `OPCION_NO_PERMITIDA`, `CARRITO_ENVIADO` |
+| `agregar_unidades` | `items[]` | `OK` con `unidades_agregadas` y `avisos` (`EXTRA_NO_INCLUIDO`, `RECEPCION_PAUSADA`, `PEDIDO_ANTERIOR_ENVIADO` cuando abre un pedido nuevo tras uno enviado); `PLATO_NO_ENCONTRADO`, `PLATO_AMBIGUO`, `VARIANTE_REQUERIDA`, `NO_DISPONIBLE`, `OPCION_NO_PERMITIDA`, `CANTIDAD_INVALIDA`. Todo o nada |
+| `editar_unidad` | `unidad`, `agregar_extras[]`, `quitar_extras[]`, `sin[]`, `restaurar[]`, `agregar_instrucciones[]`, `quitar_instrucciones[]` | `OK`, `SIN_CAMBIOS`, `UNIDAD_NO_ENCONTRADA` (candidatos «n: plato»), `OPCION_NO_PERMITIDA`, `CARRITO_ENVIADO` |
 | `quitar_unidades` | `unidades[]` | `OK`, `UNIDAD_NO_ENCONTRADA`, `CARRITO_ENVIADO` |
 | `reemplazar_carrito` | `items[]` | igual que `agregar_unidades`, con `unidades_nuevas` |
-| `registrar_entrega` | `modalidad` (`RETIRO`/`ENTREGA`), `nombre`, `direccion`, `referencia`, `hora_retiro` (`HH:MM`); cada uno puede ser `null` | `LISTO_PARA_CONFIRMAR` con `resumen`; `FALTAN_DATOS` con `faltan`; `MODALIDAD_INVALIDA`, `NOMBRE_INVALIDO`, `DIRECCION_INVALIDA`, `REFERENCIA_INVALIDA`, `HORA_INVALIDA`, `ENTREGA_NO_DISPONIBLE`, `CARRITO_VACIO`. Todo o nada |
+| `registrar_entrega` | `modalidad` (`RETIRO`/`ENTREGA`), `nombre`, `direccion`, `referencia`, `hora_retiro` (`HH:MM`); cada uno puede ser `null` | `LISTO_PARA_CONFIRMAR` con `resumen`; `FALTAN_DATOS` con `faltan`; `MODALIDAD_INVALIDA`, `NOMBRE_INVALIDO`, `DIRECCION_INVALIDA`, `DIRECCION_IMPRECISA`, `REFERENCIA_INVALIDA`, `HORA_INVALIDA`, `HORA_FUERA_DE_HORARIO` (candidatos: horarios), `ENTREGA_NO_DISPONIBLE`, `CARRITO_VACIO`. Todo o nada |
 | `preparar_resumen` | ninguno | `RESUMEN_LISTO` con `resumen`; `FALTAN_DATOS`; `YA_CONFIRMADO` |
 | `confirmar_pedido` | ninguno | `PEDIDO_CREADO` o `YA_CONFIRMADO` con `pedido` (`PED-XXXXXXXX`) y total; `RESUMEN_NO_MOSTRADO`, `RESUMEN_DESACTUALIZADO`, `CONFIRMACION_NO_EXPLICITA`, `FALTAN_DATOS`, `CARRITO_VACIO`, `RECEPCION_PAUSADA`, `NO_DISPONIBLE` |
 | `derivar_a_persona` | `motivo` (máximo 200) | `DERIVADO`; la conversación pasa a control humano |
 | `estado_operativo` | ninguno | `OK` con recepción, motivo de pausa, entrega disponible y tarifa, hora local y horarios |
+| `estado_pedido` | ninguno | `OK` con `pedidos` (hasta tres: código, estado como `PENDIENTE_DE_ACEPTACION`, `ACEPTADO`, `EN_PREPARACION`, `LISTO`, `COMPLETADO`, `RECHAZADO`, `CANCELADO` o `VENCIDO`, total y fecha local); `SIN_PEDIDOS` |
 
 Comunes a todas: `ARGUMENTOS_INVALIDOS`, `FUNCION_DESCONOCIDA` y `ERROR_TEMPORAL`. «Sin X» sobre un extra opcional no se guarda como ingrediente retirado. `confirmar_pedido` decide con el texto del cliente, no con el modelo: «confirmo» basta, y un «sí» corto solo confirma si el resumen vigente fue la última respuesta del agente. `ConversationAgentLoop` las llama en WhatsApp y Pruebas RAG; además devuelve `YA_APLICADO` ante una mutación repetida del mismo mensaje, `AGENTE_SUSPENDIDO` tras una derivación y `LIMITE_DE_FUNCIONES` al superar `AGENT_MAX_TOOL_CALLS`.

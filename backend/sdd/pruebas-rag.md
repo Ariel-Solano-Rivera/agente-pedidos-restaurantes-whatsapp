@@ -20,6 +20,7 @@ Permite a una cuenta ADMIN comprobar el agente conversacional y la recuperación
 ## Validaciones y efectos de estado
 
 - Solo se acepta un hilo propio del restaurante cuyo cliente tenga el prefijo `RAG-`; otro identificador devuelve 404 `RAG_TEST_CONVERSATION_NOT_FOUND`.
+- Dos envíos seguidos a un mismo hilo se procesan en orden; el segundo guarda su mensaje después de la respuesta del primero.
 - Un mensaje entra como `CUSTOMER` con `PROCESSING`; una respuesta se guarda como `AGENT` y el mensaje queda `RESPONDED`. Un fallo queda `FAILED_RETRYABLE`.
 - Ante alergias se crea o conserva una derivación abierta, el hilo pasa a `HUMAN`, se guarda la respuesta segura y no se llama al modelo. Mensajes posteriores quedan `SKIPPED` hasta iniciar otra prueba.
 

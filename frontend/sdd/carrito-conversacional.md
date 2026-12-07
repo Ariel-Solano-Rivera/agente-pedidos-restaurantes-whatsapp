@@ -13,7 +13,7 @@ Extiende Pruebas RAG para demostrar una solicitud completa sin Meta: conversaci�
 ## Comportamiento visible
 
 - La carta solo habilita presentaciones disponibles y las agrega como unidades individuales.
-- El chat no interpreta nada en el navegador: el agente modifica el carrito con funciones del backend y la página muestra la respuesta y el carrito devueltos. Una unidad refleja sus extras («Con …») y retirados («Sin …»), y una edición no duplica la unidad.
+- El chat no interpreta nada en el navegador: el agente modifica el carrito con funciones del backend y la página muestra la respuesta y el carrito devueltos. Una unidad refleja sus extras («Con …»), retirados («Sin …») e indicaciones («Indicación: …»), y una edición no duplica la unidad.
 - El carrito muestra unidades, subtotal, entrega y total calculados por backend; permite quitar unidades sin enviar.
 - Nombre y teléfono son obligatorios. Retiro pide una hora; entrega pide dirección y referencia opcional. El servidor aplica la tarifa fija configurada ($2,00 para Mar Azul Ficticio); la UI no solicita zona. Al cambiar a retiro se borra la dirección y la tarifa. Una frase del agente no marca la solicitud como confirmada: debe aparecer el resumen y luego recibirse «confirmar».
 - Revisar devuelve el resumen. Confirmar crea la solicitud e informa que queda disponible en Pedidos.

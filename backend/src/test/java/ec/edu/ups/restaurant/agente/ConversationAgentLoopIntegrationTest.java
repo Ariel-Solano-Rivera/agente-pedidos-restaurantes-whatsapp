@@ -13,9 +13,14 @@ import ec.edu.ups.restaurant.agente.LanguageModelPort.UserInput;
 import ec.edu.ups.restaurant.support.IntegrationTest;
 import java.util.List;
 import java.util.UUID;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import reactor.core.publisher.Mono;
 
 /** Ciclo con funciones a través de Pruebas RAG, con un modelo guionado que reacciona a lo que el backend le devuelve. */
 class ConversationAgentLoopIntegrationTest extends IntegrationTest {
@@ -54,7 +59,7 @@ class ConversationAgentLoopIntegrationTest extends IntegrationTest {
     assertThat(shown).isEqualTo(reply.id());
 
     ModelRequest first = model.requests.getFirst();
-    assertThat(first.tools()).hasSize(12);
+    assertThat(first.tools()).hasSize(13);
     assertThat(first.toolsEnabled()).isTrue();
     assertThat(first.instructions()).contains("asistente de ventas");
     String context = ((UserInput) first.transcript().getFirst()).text();
@@ -135,6 +140,26 @@ class ConversationAgentLoopIntegrationTest extends IntegrationTest {
     assertThat(allergy.messages().getLast().trace()).isNull();
     assertThat(model.requests).isEmpty();
     verify(languageModel, org.mockito.Mockito.times(2)).next(any());
+  }
+
+  @Test
+  void twoMessagesSentAtOnceToTheSameConversationAreAnsweredInOrder() throws Exception {
+    AtomicInteger inFlight = new AtomicInteger();
+    AtomicInteger peak = new AtomicInteger();
+    org.mockito.Mockito.doAnswer(invocation -> Mono.defer(() -> {
+      peak.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
+      return Mono.delay(Duration.ofMillis(300)).thenReturn(text("Listo, te leo."));
+    }).doFinally(signal -> inFlight.decrementAndGet())).when(languageModel).next(any());
+    UUID conversation = start().id();
+
+    var first = CompletableFuture.supplyAsync(() -> send(conversation, "una limonada"));
+    var second = CompletableFuture.supplyAsync(() -> send(conversation, "y un encebollado"));
+    CompletableFuture.allOf(first, second).get(20, TimeUnit.SECONDS);
+
+    assertThat(peak.get()).isEqualTo(1);
+    var state = as(ADMIN).get().uri("/api/v1/admin/rag-test/conversations/{id}", conversation).exchange()
+        .expectStatus().isOk().expectBody(RagTestChatController.ChatState.class).returnResult().getResponseBody();
+    assertThat(state.messages()).extracting(RagTestChatController.Message::authorType).containsExactly("CUSTOMER", "AGENT", "CUSTOMER", "AGENT");
   }
 
   @Test

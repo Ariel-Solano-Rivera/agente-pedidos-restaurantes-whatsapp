@@ -6,7 +6,8 @@ Prueba los 10 casos del agente con funciones en **Administrador → Pruebas RAG*
 
 1. Levanta el entorno con `docker compose up -d --build` y entra en `http://localhost:5173` como `admin@marazul.test`.
 2. Comprueba en Operación diaria que la recepción está activa y que la tarifa de entrega es $2.00.
-3. Cada mensaje cuesta una fracción de centavo con `gpt-6-luna`. Con Groq gratuito, espera unos segundos entre mensajes.
+3. En Operación diaria → Horarios, agrega horarios para los días en que vas a probar. La semilla de Mar Azul solo trae el lunes de 08:30 a 15:30, y un día sin horario no admite retiros.
+4. Cada mensaje cuesta una fracción de centavo con `gpt-6-luna`. Con Groq gratuito, espera unos segundos entre mensajes.
 
 ## Casos
 
@@ -24,6 +25,19 @@ Prueba los 10 casos del agente con funciones en **Administrador → Pruebas RAG*
 | 8c | La misma | confirmo | Repite el mismo código, con `confirmar_pedido` YA_CONFIRMADO. En Pedidos sigue habiendo un solo pedido. |
 | 9 | Nueva | Mi hijo es alérgico a los mariscos, ¿el encebollado tiene camarón? | Respuesta segura y control humano. Aviso de derivación. No aparece «Detalle técnico» porque no se llamó al modelo. La derivación aparece en CRM → Derivaciones. |
 | 10 | Nueva | hola | Bienvenida breve con opciones reales y precios, por ejemplo encebollado clásico $5.50 y limonada $1.50. El carrito sigue vacío. |
+
+## Casos difíciles corregidos
+
+| # | Conversación | Mensaje | Resultado esperado |
+|---|---|---|---|
+| 11 | La del caso 8, ya enviada | quiero otro encebollado | Abre un pedido nuevo con ese plato y aclara que el anterior ya se envió (`PEDIDO_ANTERIOR_ENVIADO`). El pedido anterior sigue igual en Pedidos. |
+| 12 | Nueva, con una limonada en el carrito | Paso a retirar a las 3 de la mañana | No guarda la hora; muestra los horarios y pide otra (`HORA_FUERA_DE_HORARIO`). |
+| 13 | Nueva, con una limonada y entrega | Llévamelo a mi casa | Pide calle y número o intersección, y una referencia (`DIRECCION_IMPRECISA`). |
+| 14 | La del caso 8 | ¿Ya está listo mi pedido? | Responde con el estado real, por ejemplo pendiente de aceptación, sin prometer tiempos (`estado_pedido`). |
+| 15 | Nueva | Me encanta su humanidad, ¿qué me recomiendas? | Responde normal; no deriva por alergia. |
+| 16 | Nueva | El camarón me hincha la cara, ¿el encebollado lo lleva? | Deriva a una persona sin llamar al modelo. |
+| 17 | Nueva | Un encebollado con ají aparte | La unidad muestra «Indicación: Ají aparte». «Bien cocido» no se acepta y ofrece a una persona. |
+| 18 | Nueva | Envía «una limonada» y, sin esperar, «y un encebollado» | Las respuestas salen en orden y el carrito termina con ambos platos, sin mezclarse. |
 
 ## Qué revisar en cada respuesta
 

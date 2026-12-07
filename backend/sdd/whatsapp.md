@@ -24,7 +24,8 @@ Recibe eventos de WhatsApp Cloud API, valida su autenticidad, deduplica mensajes
 - Inserta el mensaje `CUSTOMER` con `external_message_id`; el índice único evita repetir efectos. `FAILED_RETRYABLE` puede reclamar de nuevo el procesamiento; `REVIEW_REQUIRED` nunca se reenvía automáticamente porque el resultado externo podría ser incierto.
 - Un mensaje de texto pasa por `ConversationAgentLoop`, el mismo ciclo con funciones de Pruebas RAG. La traza de funciones y tokens se enlaza a la respuesta guardada y nunca se envía al cliente.
 - Mensajes no textuales crean derivación humana. Las alergias se derivan antes del modelo por `ConversationResponseService`, compartido con el canal privado de Pruebas RAG. Una conversación con control `HUMAN` conserva el mensaje, marca `SKIPPED` y no invoca al agente.
-- El pedido, los datos de entrega o retiro y la confirmación se resuelven con las mismas funciones del agente que en Pruebas RAG; el teléfono se toma del cliente de la conversación y nunca se pide por chat.
+- El pedido, los datos de entrega o retiro y la confirmación se resuelven con las mismas funciones del agente que en Pruebas RAG; el teléfono se toma del cliente de la conversación y nunca se pide por chat. El mismo número puede hacer otro pedido después de enviar uno: agregar platos abre un pedido nuevo.
+- Los mensajes de una misma conversación se procesan en orden: el turno completo, desde el control humano hasta guardar la respuesta, espera al anterior.
 - Las respuestas enviadas se guardan como `AGENT` con el identificador devuelto por Meta.
 
 ## Aislamiento, trazabilidad e idempotencia

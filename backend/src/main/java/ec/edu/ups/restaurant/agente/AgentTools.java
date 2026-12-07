@@ -22,8 +22,9 @@ public final class AgentTools {
         "variante":{"type":["string","null"],"description":"Presentación; null si el plato tiene una sola disponible."},
         "cantidad":{"type":"integer","description":"Unidades idénticas con esta configuración, de 1 a 20."},
         "extras":{"type":"array","items":{"type":"string"},"description":"Extras con recargo que el cliente pidió agregar."},
-        "sin":{"type":"array","items":{"type":"string"},"description":"Ingredientes que el cliente no quiere."}
-      },"required":["plato","variante","cantidad","extras","sin"],"additionalProperties":false}}""";
+        "sin":{"type":"array","items":{"type":"string"},"description":"Ingredientes que el cliente no quiere."},
+        "instrucciones":{"type":"array","items":{"type":"string"},"description":"Indicaciones de preparación configuradas en el plato, como «Ají aparte»."}
+      },"required":["plato","variante","cantidad","extras","sin","instrucciones"],"additionalProperties":false}}""";
 
   public static final List<ToolDefinition> DEFINITIONS = List.of(
       tool("buscar_menu", "Busca platos del menú por nombre, ingrediente o categoría. Úsala para recomendar u orientar.", """
@@ -41,8 +42,10 @@ public final class AgentTools {
             "agregar_extras":{"type":"array","items":{"type":"string"}},
             "quitar_extras":{"type":"array","items":{"type":"string"}},
             "sin":{"type":"array","items":{"type":"string"},"description":"Ingredientes que ahora no quiere."},
-            "restaurar":{"type":"array","items":{"type":"string"},"description":"Ingredientes retirados que vuelve a querer."}
-          },"required":["unidad","agregar_extras","quitar_extras","sin","restaurar"],"additionalProperties":false}"""),
+            "restaurar":{"type":"array","items":{"type":"string"},"description":"Ingredientes retirados que vuelve a querer."},
+            "agregar_instrucciones":{"type":"array","items":{"type":"string"}},
+            "quitar_instrucciones":{"type":"array","items":{"type":"string"}}
+          },"required":["unidad","agregar_extras","quitar_extras","sin","restaurar","agregar_instrucciones","quitar_instrucciones"],"additionalProperties":false}"""),
       tool("quitar_unidades", "Quita unidades del carrito por número. Conserva los datos de entrega o retiro.", """
           {"type":"object","properties":{"unidades":{"type":"array","items":{"type":"integer"}}},
            "required":["unidades"],"additionalProperties":false}"""),
@@ -61,7 +64,8 @@ public final class AgentTools {
       tool("derivar_a_persona", "Pasa la conversación al personal del restaurante. El agente deja de responder.", """
           {"type":"object","properties":{"motivo":{"type":"string","description":"Motivo breve, sin datos personales."}},
            "required":["motivo"],"additionalProperties":false}"""),
-      tool("estado_operativo", "Indica si el restaurante recibe pedidos, la tarifa de entrega, la hora local y los horarios.", EMPTY));
+      tool("estado_operativo", "Indica si el restaurante recibe pedidos, la tarifa de entrega, la hora local y los horarios.", EMPTY),
+      tool("estado_pedido", "Devuelve el estado real de los pedidos recientes del cliente: pendiente, aceptado, en preparación, listo, etc.", EMPTY));
 
   private AgentTools() {}
 

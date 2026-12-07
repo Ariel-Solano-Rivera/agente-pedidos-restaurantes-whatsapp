@@ -32,6 +32,7 @@ class AgentConversationCasesIntegrationTest extends IntegrationTest {
   @BeforeEach
   void scriptedModel() {
     model = new ScriptedModel(languageModel);
+    openEveryDay(UUID.fromString("11111111-1111-1111-1111-111111111111"));
   }
 
   @Test

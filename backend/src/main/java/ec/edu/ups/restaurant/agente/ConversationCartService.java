@@ -229,7 +229,8 @@ public class ConversationCartService {
   }
 
   /** Cambia opciones de una sola unidad sin duplicarla: agrega o quita extras e ingredientes retirados. */
-  public Mono<Cart> editUnit(UUID restaurantId, UUID conversationId, int unitNumber, List<UUID> addExtraIds, List<UUID> addRemovedIds, List<UUID> dropOptionIds) {
+  public Mono<Cart> editUnit(UUID restaurantId, UUID conversationId, int unitNumber, List<UUID> addExtraIds, List<UUID> addRemovedIds,
+                            List<UUID> addInstructionIds, List<UUID> dropOptionIds) {
     return tx.transactional(lockCart(restaurantId, conversationId).then(base(restaurantId, conversationId)).flatMap(cart -> {
       if ("SUBMITTED".equals(cart.status())) return Mono.error(submitted());
       return db.sql("SELECT i.id,v.dish_id FROM conversation_cart_item i JOIN sellable_variant v ON v.id=i.variant_id AND v.restaurante_id=i.restaurante_id WHERE i.restaurante_id=:r AND i.cart_id=:cart AND i.unit_number=:n")
@@ -241,7 +242,7 @@ public class ConversationCartService {
           List<UUID> drop = dropOptionIds == null ? List.of() : dropOptionIds;
           Mono<Long> removed = drop.isEmpty() ? Mono.just(0L) : db.sql("DELETE FROM conversation_cart_item_option WHERE restaurante_id=:r AND cart_item_id=:item AND source_option_id = ANY(:ids)")
             .bind("r", restaurantId).bind("item", itemId).bind("ids", drop.toArray(UUID[]::new)).fetch().rowsUpdated();
-          return removed.then(selectedOptions(restaurantId, found[1], new AddItem(null, 1, addExtraIds, addRemovedIds, List.of())))
+          return removed.then(selectedOptions(restaurantId, found[1], new AddItem(null, 1, addExtraIds, addRemovedIds, addInstructionIds)))
             .flatMap(options -> db.sql("SELECT source_option_id FROM conversation_cart_item_option WHERE restaurante_id=:r AND cart_item_id=:item")
               .bind("r", restaurantId).bind("item", itemId).map((row, meta) -> row.get("source_option_id", UUID.class)).all().collectList()
               .flatMapMany(present -> Flux.fromIterable(options).filter(option -> !present.contains(option.id())))
@@ -265,13 +266,17 @@ public class ConversationCartService {
     if (name != null && !validName(name)) errors.add(new FieldError("NOMBRE_INVALIDO", "nombre", name));
     String address = clean(input.address());
     if (address != null && (address.length() < 5 || address.length() > 400)) errors.add(new FieldError("DIRECCION_INVALIDA", "direccion", address));
+    else if (address != null && !preciseAddress(address)) errors.add(new FieldError("DIRECCION_IMPRECISA", "direccion", address));
     String reference = clean(input.reference());
     if (reference != null && reference.length() > 300) errors.add(new FieldError("REFERENCIA_INVALIDA", "referencia", null));
     String hour = clean(input.pickupHour());
     if (hour != null && !HOUR.matcher(hour).matches()) errors.add(new FieldError("HORA_INVALIDA", "hora_retiro", hour));
     if (!errors.isEmpty()) return cart(restaurantId, conversationId).map(current -> new FulfillmentOutcome(current, errors));
-    Mono<OffsetDateTime> pickup = hour == null ? Mono.empty() : parsePickupTime(restaurantId, hour);
-    return pickup.map(java.util.Optional::of).defaultIfEmpty(java.util.Optional.empty()).flatMap(parsedHour -> tx.transactional(
+    Mono<java.util.Optional<OffsetDateTime>> pickup = hour == null ? Mono.just(java.util.Optional.empty())
+      : parsePickupTime(restaurantId, hour).map(java.util.Optional::of).defaultIfEmpty(java.util.Optional.empty());
+    return pickup.flatMap(parsedHour -> (parsedHour.isEmpty() ? Mono.just(true) : withinOpeningHours(restaurantId, parsedHour.get())).flatMap(open -> !open
+      ? cart(restaurantId, conversationId).map(current -> new FulfillmentOutcome(current, List.of(new FieldError("HORA_FUERA_DE_HORARIO", "hora_retiro", hour))))
+      : tx.transactional(
       lockCart(restaurantId, conversationId).then(base(restaurantId, conversationId)).flatMap(current -> {
         if ("SUBMITTED".equals(current.status())) return Mono.<List<FieldError>>error(submitted());
         return items(restaurantId, current.id()).hasElements().flatMap(hasItems -> {
@@ -305,7 +310,62 @@ public class ConversationCartService {
       }))
       .onErrorResume(ApiException.class, error -> "DELIVERY_FEE_NOT_CONFIGURED".equals(error.code())
         ? Mono.just(List.of(new FieldError("ENTREGA_NO_DISPONIBLE", "modalidad", "ENTREGA"))) : Mono.error(error))
-      .flatMap(found -> cart(restaurantId, conversationId).map(current -> new FulfillmentOutcome(current, found))));
+      .flatMap(found -> cart(restaurantId, conversationId).map(current -> new FulfillmentOutcome(current, found)))));
+  }
+
+  /**
+   * Una dirección de entrega debe permitir llegar: número, calle o vía, intersección o sector. «Mi casa» no basta.
+   * Es una comprobación de texto; no geocodifica ni verifica cobertura.
+   */
+  static boolean preciseAddress(String address) {
+    String text = " " + normalize(address).replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim() + " ";
+    if (text.trim().length() < 8 || text.trim().split(" ").length < 2) return false;
+    return text.matches(".*\\d.*")
+      || text.matches(".*\\b(calle|av|avenida|pasaje|psje|via|camino|carretera|autopista|diagonal|transversal|ciudadela|cdla|urbanizacion|urb|barrio|sector|conjunto|edificio|edif|manzana|mz|villa|lote|km|kilometro|parroquia|recinto)\\b.*")
+      || text.matches(".*\\b(y|e|entre|esquina|frente a|junto a)\\b.*\\b[a-z]{3,}\\b.*") && text.matches(".*\\b(y|e|entre|esquina)\\b.*");
+  }
+
+  /**
+   * La hora de retiro debe caer en un horario de atención del día. Sin horarios configurados no se restringe; con
+   * horarios, un día sin fila o marcado como cerrado no admite retiros.
+   */
+  Mono<Boolean> withinOpeningHours(UUID restaurantId, OffsetDateTime pickup) {
+    return restaurantZone(restaurantId).flatMap(zone -> {
+      var local = pickup.atZoneSameInstant(zone);
+      int day = local.getDayOfWeek().getValue() % 7;
+      java.time.LocalTime time = local.toLocalTime();
+      return db.sql("SELECT day_of_week,closed,opens_at,closes_at FROM opening_hours WHERE restaurante_id=:r")
+        .bind("r", restaurantId)
+        .map((row, meta) -> new Object[] { row.get("day_of_week", Short.class).intValue(), Boolean.TRUE.equals(row.get("closed", Boolean.class)),
+          row.get("opens_at", java.time.LocalTime.class), row.get("closes_at", java.time.LocalTime.class) })
+        .all().collectList().map(rows -> {
+          if (rows.isEmpty()) return true;
+          List<Object[]> today = rows.stream().filter(row -> (int) row[0] == day).toList();
+          if (today.isEmpty() || today.stream().anyMatch(row -> (boolean) row[1])) return false;
+          return today.stream().anyMatch(row -> !time.isBefore((java.time.LocalTime) row[2]) && time.isBefore((java.time.LocalTime) row[3]));
+        });
+    });
+  }
+
+  /**
+   * Tras enviar un pedido, la misma conversación (por ejemplo, el mismo número de WhatsApp) puede iniciar otro: se
+   * vacía el carrito enviado y vuelve a `ACTIVE`. El pedido anterior conserva sus copias en Pedidos. Devuelve el
+   * pedido anterior, o vacío si el carrito no estaba enviado.
+   */
+  public Mono<UUID> startNextOrder(UUID restaurantId, UUID conversationId) {
+    return tx.transactional(lockCart(restaurantId, conversationId).then(base(restaurantId, conversationId)).flatMap(cart -> {
+      if (!"SUBMITTED".equals(cart.status())) return Mono.empty();
+      UUID correlation = UUID.randomUUID();
+      return db.sql("DELETE FROM conversation_cart_item WHERE restaurante_id=:r AND cart_id=:cart").bind("r", restaurantId).bind("cart", cart.id()).fetch().rowsUpdated()
+        .then(db.sql("UPDATE conversation_cart SET status='ACTIVE',checkout_step='ITEMS',fulfillment_mode=NULL,customer_name=NULL,customer_phone=NULL,pickup_time=NULL,delivery_zone_id=NULL,delivery_address=NULL,delivery_reference=NULL,delivery_fee_snapshot=NULL,submitted_order_id=NULL,summary_fingerprint=NULL,summary_message_id=NULL,updated_at=now() WHERE id=:id AND restaurante_id=:r")
+          .bind("id", cart.id()).bind("r", restaurantId).fetch().rowsUpdated())
+        .then(audit(restaurantId, "CONVERSATION_CART_RESTARTED", cart.id(), correlation))
+        .thenReturn(cart.submittedOrderId());
+    }));
+  }
+
+  public Mono<UUID> conversationCustomerId(UUID restaurantId, UUID conversationId) {
+    return conversationCustomer(restaurantId, conversationId);
   }
 
   /** Recuerda la huella del resumen y la respuesta que lo mostró; el ciclo lo llama al guardar esa respuesta. */
