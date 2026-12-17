@@ -1,5 +1,9 @@
 # Carrito conversacional
 
+## Confirmación en el chat (2026-12-14)
+
+Pruebas RAG muestra «Confirmar pedido» en la respuesta que contiene el resumen vigente, según `confirmationMessageId` del backend. Su pulsación actualiza el estado del chat y el carrito; el pedido queda pendiente de aceptación. Editar el carrito retira el botón anterior. El formulario manual de solicitud se conserva.
+
 ## Propósito y alcance
 
 Extiende Pruebas RAG para demostrar una solicitud completa sin Meta: conversación, carta, carrito, retiro o entrega, revisión y confirmación.

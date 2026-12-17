@@ -35,6 +35,9 @@ Inicia React, autentica al usuario de demostración mediante HTTP Basic y muestr
 
 ## Validaciones y errores
 
+- El shell ofrece Notificaciones a los roles del restaurante, con contador sin leer y campana móvil. El servidor aplica el aislamiento; el stream se reconecta tras cortes de red.
+- Los avisos Sileo se colocan a la izquierda del contenido con un desplazamiento que respeta el ancho del menú lateral en escritorio y tableta. En móvil se alinean con el margen de la pantalla. El fondo del aviso coincide con la preferencia Claro u Oscuro.
+
 - Un HTTP no exitoso se convierte en el mensaje de error de la API o del estado HTTP. Con credenciales incorrectas el backend responde 401 JSON sin `WWW-Authenticate`, así que el navegador no abre su diálogo nativo y el error aparece en el formulario.
 - No infiere permisos en el cliente: el backend sigue siendo la autoridad.
 - Al cambiar de cuenta, la ruta solicitada se revisa contra las secciones visibles del nuevo rol antes de mostrar contenido; no permite ver una sección tenant con identidad de plataforma.

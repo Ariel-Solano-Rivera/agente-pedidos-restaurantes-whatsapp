@@ -9,6 +9,7 @@ const paths: Record<View, string> = {
   crm: '/crm',
   derivaciones: '/derivaciones',
   pagos: '/pagos',
+  notificaciones: '/notificaciones',
   menu: '/menu',
   catalogo: '/catalogo',
   configuracion: '/configuracion',

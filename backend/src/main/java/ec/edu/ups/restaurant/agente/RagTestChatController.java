@@ -3,8 +3,10 @@ package ec.edu.ups.restaurant.agente;
 import ec.edu.ups.restaurant.common.ApiException;
 import ec.edu.ups.restaurant.security.AppPrincipal;
 import ec.edu.ups.restaurant.security.Tenant;
+import ec.edu.ups.restaurant.pagos.PaymentWorkflowService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -13,6 +15,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.codec.multipart.FilePart;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -32,12 +37,18 @@ public class RagTestChatController {
   private final TransactionalOperator tx;
   private final ConversationCartService carts;
   private final ConversationAgentLoop agent;
+  private final PaymentWorkflowService payments;
+  private final OrderConfirmationButtonService confirmations;
 
-  public RagTestChatController(DatabaseClient db, TransactionalOperator tx, ConversationCartService carts, ConversationAgentLoop agent) {
+  public RagTestChatController(DatabaseClient db, TransactionalOperator tx, ConversationCartService carts,
+                               ConversationAgentLoop agent, PaymentWorkflowService payments,
+                               OrderConfirmationButtonService confirmations) {
     this.db = db;
     this.tx = tx;
     this.carts = carts;
     this.agent = agent;
+    this.payments = payments;
+    this.confirmations = confirmations;
   }
 
   public record Input(@NotBlank @Size(max = 2000) String body) {}
@@ -45,7 +56,9 @@ public class RagTestChatController {
   public record ToolCallView(String name, String code, boolean ok, int durationMs) {}
   public record TraceView(String model, int rounds, List<ToolCallView> calls, int inputTokens, int cachedTokens, int outputTokens, int reasoningTokens) {}
   public record Message(UUID id, String authorType, String body, OffsetDateTime createdAt, TraceView trace) {}
-  public record ChatState(UUID id, String controlMode, List<Message> messages, ConversationCartService.Cart cart, List<ConversationCartService.CatalogDish> menu) {}
+  public record ChatState(UUID id, String controlMode, List<Message> messages, ConversationCartService.Cart cart,
+                          List<ConversationCartService.CatalogDish> menu, UUID confirmationMessageId) {}
+  public record ConfirmButtonInput(@NotNull UUID summaryMessageId) {}
   private record TestConversation(UUID id, String customerName, String controlMode) {}
   private record Inbound(UUID id, TestConversation conversation) {}
 
@@ -86,10 +99,47 @@ public class RagTestChatController {
           }
           return agent.respond(restaurantId, id, inbound.id(), inbound.conversation().customerName(), body)
             .onErrorResume(error -> mark(inbound.id(), "FAILED_RETRYABLE", errorCode(error)).then(Mono.error(error)))
-            .flatMap(reply -> insertAgent(restaurantId, id, reply.body(), user.id())
-              .flatMap(replyId -> agent.recordReply(restaurantId, id, inbound.id(), replyId, reply))
-              .then(mark(inbound.id(), reply.status(), null))
-              .then(state(restaurantId, id)));
+            .flatMap(reply -> agent.offersConfirmation(restaurantId, id, reply)
+              .map(offer -> offer && OrderConfirmationButtonService.withButtonHint(reply.body()).length() <= 2000
+                ? OrderConfirmationButtonService.withButtonHint(reply.body()) : reply.body())
+              .flatMap(bodyToShow -> insertAgent(restaurantId, id, bodyToShow, user.id())
+                .flatMap(replyId -> agent.recordReply(restaurantId, id, inbound.id(), replyId, reply))
+                .then(mark(inbound.id(), reply.status(), null))
+                .then(state(restaurantId, id))));
+        }))));
+  }
+
+  @PostMapping(value = "/{id}/payment-receipt", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+  public Mono<ChatState> receipt(@PathVariable UUID id, @RequestPart("file") FilePart file,
+                                 @RequestPart(value = "orderCode", required = false) String orderCode,
+                                 @AuthenticationPrincipal AppPrincipal user) {
+    String mime = file.headers().getContentType() == null ? "" : file.headers().getContentType().toString();
+    return DataBufferUtils.join(file.content(), 5 * 1024 * 1024 + 1).flatMap(buffer -> {
+      byte[] bytes = new byte[buffer.readableByteCount()];
+      try { buffer.read(bytes); } finally { DataBufferUtils.release(buffer); }
+      PaymentWorkflowService.validateFile(mime, bytes);
+      return Tenant.restaurantId().flatMap(r -> agent.exclusive(id, () -> testConversation(r, id)
+        .flatMap(conversation -> insertInbound(r, conversation, "[Comprobante de transferencia]", user.id())
+          .flatMap(inbound -> payments.receipt(r, id, orderCode, inbound.id(), file.filename(), mime, bytes)
+            .flatMap(payment -> {
+              if ("HUMAN".equals(conversation.controlMode())) return mark(inbound.id(), "SKIPPED", null).then(state(r, id));
+              String text = "Recibí tu comprobante del pedido " + payment.orderCode() + ". Nuestro equipo verificará la transferencia.";
+              return insertAgent(r, id, text, user.id()).then(mark(inbound.id(), "RESPONDED", null)).then(state(r, id));
+            }).onErrorResume(error -> mark(inbound.id(), "FAILED_RETRYABLE", errorCode(error)).then(Mono.error(error)))))));
+    });
+  }
+
+  /** Simula la misma pulsación y validación que WhatsApp; no llama al modelo ni a Meta. */
+  @PostMapping("/{id}/confirm-button")
+  public Mono<ChatState> confirmButton(@PathVariable UUID id, @Valid @RequestBody ConfirmButtonInput input,
+                                       @AuthenticationPrincipal AppPrincipal user) {
+    return Tenant.restaurantId().flatMap(r -> agent.exclusive(id, () -> testConversation(r, id)
+      .flatMap(conversation -> insertInbound(r, conversation, "Confirmar pedido", user.id())
+        .flatMap(inbound -> {
+          if ("HUMAN".equals(conversation.controlMode())) return mark(inbound.id(), "SKIPPED", null).then(state(r, id));
+          return confirmations.confirm(r, id, inbound.id(), input.summaryMessageId())
+            .flatMap(response -> insertAgent(r, id, response, user.id())
+              .then(mark(inbound.id(), "RESPONDED", null)).then(state(r, id)));
         }))));
   }
 
@@ -165,7 +215,16 @@ public class RagTestChatController {
         row.get("created_at", OffsetDateTime.class), traces.get(row.get("id", UUID.class)))).all().collectList())
       .zipWith(carts.cart(restaurantId, conversationId))
       .zipWith(carts.catalog(restaurantId))
-      .map(values -> new ChatState(conversation.id(), conversation.controlMode(), values.getT1().getT1(), values.getT1().getT2(), values.getT2())));
+      .flatMap(values -> {
+        var messages = values.getT1().getT1();
+        var cart = values.getT1().getT2();
+        var menu = values.getT2();
+        ChatState withoutButton = new ChatState(conversation.id(), conversation.controlMode(), messages, cart, menu, null);
+        if (!"AGENT".equals(conversation.controlMode())) return Mono.just(withoutButton);
+        return carts.currentSummaryMessageId(restaurantId, conversationId)
+          .map(summaryId -> new ChatState(conversation.id(), conversation.controlMode(), messages, cart, menu, summaryId))
+          .defaultIfEmpty(withoutButton);
+      }));
   }
 
   /** Traza por respuesta del agente: tokens de `agent_turn` y funciones de `agent_tool_call`, aisladas por restaurante. */

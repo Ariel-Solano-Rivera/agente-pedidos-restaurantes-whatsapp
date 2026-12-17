@@ -1,6 +1,7 @@
 package ec.edu.ups.restaurant.intervencion;
 
 import ec.edu.ups.restaurant.common.ApiException;
+import ec.edu.ups.restaurant.operacion.BotModeService;
 import ec.edu.ups.restaurant.security.AppPrincipal;
 import ec.edu.ups.restaurant.security.Tenant;
 import java.time.OffsetDateTime;
@@ -24,10 +25,12 @@ import reactor.core.publisher.Mono;
 public class HandoffController {
   private final DatabaseClient db;
   private final TransactionalOperator tx;
+  private final BotModeService botMode;
 
-  public HandoffController(DatabaseClient db, TransactionalOperator tx) {
+  public HandoffController(DatabaseClient db, TransactionalOperator tx, BotModeService botMode) {
     this.db = db;
     this.tx = tx;
+    this.botMode = botMode;
   }
 
   public record Handoff(UUID id, UUID conversationId, String customerName, String reason, String status, String assignee, OffsetDateTime createdAt) {}
@@ -57,11 +60,12 @@ public class HandoffController {
   @PostMapping("/{id}/release")
   @ResponseStatus(HttpStatus.NO_CONTENT)
   public Mono<Void> release(@PathVariable UUID id, @AuthenticationPrincipal AppPrincipal user) {
-    return Tenant.restaurantId().flatMap(r -> tx.transactional(
+    return Tenant.restaurantId().flatMap(r -> botMode.enabled(r).flatMap(enabled -> enabled ? tx.transactional(
       db.sql("UPDATE human_handoff SET status='RESOLVED' WHERE id=:id AND restaurante_id=:r AND status='IN_PROGRESS' AND assigned_user_id=:u RETURNING conversation_id")
         .bind("u", user.id()).bind("id", id).bind("r", r).map((row, m) -> row.get("conversation_id", UUID.class)).one()
         .switchIfEmpty(Mono.defer(() -> unavailable(r, id, "HANDOFF_NOT_HELD", "No tienes el control de esta derivación")))
-        .flatMap(conversation -> control(r, conversation, "AGENT").then(audit(r, user, "HANDOFF_RELEASE", id)))));
+        .flatMap(conversation -> control(r, conversation, "AGENT").then(audit(r, user, "HANDOFF_RELEASE", id))))
+      : Mono.error(new ApiException(HttpStatus.CONFLICT, "BOT_DISABLED", "Activa Dinia antes de devolverle esta conversación."))));
   }
 
   private Mono<UUID> unavailable(UUID restaurantId, UUID id, String code, String message) {

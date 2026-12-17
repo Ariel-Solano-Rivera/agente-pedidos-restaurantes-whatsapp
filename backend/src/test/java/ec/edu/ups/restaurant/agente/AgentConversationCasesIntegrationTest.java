@@ -60,7 +60,7 @@ class AgentConversationCasesIntegrationTest extends IntegrationTest {
           JsonNode output = lastOutput(request);
           assertThat(output.path("codigo").asText()).isEqualTo("FALTAN_DATOS");
           assertThat(output.path("datos").path("faltan").toString()).isEqualTo("[\"nombre\",\"direccion\"]");
-          return text("Agregué una limonada de $1.50 con entrega a domicilio. ¿A nombre de quién va el pedido?");
+          return text("Agregué una limonada de $1.50 para entrega a domicilio. Me faltan tu nombre y dirección completa. Si puedes, añade una referencia para encontrar el lugar; es opcional.");
         });
     ChatState state = send(start().id(), "A domicilio y agrégame una limonada");
 
@@ -69,6 +69,26 @@ class AgentConversationCasesIntegrationTest extends IntegrationTest {
     assertThat(state.cart().status()).isEqualTo("ACTIVE");
     assertThat(state.cart().customerName()).isNull();
     assertThat(codes(state)).containsExactly("OK", "FALTAN_DATOS");
+    assertThat(state.messages().getLast().body()).contains("nombre", "dirección completa", "referencia", "opcional");
+  }
+
+  @Test
+  void deliveryWithKnownAddressAsksOnlyForTheMissingName() {
+    model.script(
+        request -> call("agregar_unidades", item("Limonada", List.of())),
+        request -> call("registrar_entrega", fulfillment("ENTREGA", null, "Av. Solano y 12 de Abril", null)),
+        request -> {
+          JsonNode output = lastOutput(request);
+          assertThat(output.path("codigo").asText()).isEqualTo("FALTAN_DATOS");
+          assertThat(output.path("datos").path("faltan").toString()).isEqualTo("[\"nombre\"]");
+          assertThat(output.path("datos").path("carrito").path("direccion").asText()).isEqualTo("Av. Solano y 12 de Abril");
+          return text("Ya tengo la dirección de entrega. Solo me falta tu nombre para preparar el resumen.");
+        });
+    ChatState state = send(start().id(), "Una limonada a domicilio para la Av. Solano y 12 de Abril");
+
+    assertThat(state.cart().deliveryAddress()).isEqualTo("Av. Solano y 12 de Abril");
+    assertThat(state.cart().customerName()).isNull();
+    assertThat(state.messages().getLast().body()).contains("Solo me falta tu nombre").doesNotContain("referencia");
   }
 
   @Test

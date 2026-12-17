@@ -1,53 +1,28 @@
 # Pagos y derivaciones
 
-## Propósito y alcance
+## Propósito y fuente
 
-Dos pantallas para ADMIN y CAJA, rediseñadas en la etapa 9:
+`PaymentsPage.tsx` permite a ADMIN y CAJA revisar los pagos de pedidos; `HandoffsPage.tsx` conserva la atención humana. El contrato está en `backend/sdd/pagos.md` y `docs/contratos-api.md`.
 
-- **Pagos:** consulta de los pagos por pedido. Es **solo lectura**: confirmar o rechazar pagos depende del ADR-001, que sigue pendiente.
-- **Derivaciones:** lista de conversaciones que el agente pasó a una persona. Permite tomar o liberar el control y abrir la conversación en el CRM.
+## Pantalla de pagos
 
-Ninguna cambia contratos de API.
+- Busca por código o referencia; filtra por estado y medio. Distingue `UNDECIDED`, efectivo en local y transferencia. El importe es el total congelado del pedido.
+- Muestra el último comprobante descargable y el motivo de rechazo. Para una transferencia `PENDING_VERIFICATION`, permite confirmar o rechazar con motivo. El efectivo `PENDING` puede confirmarse después de la aceptación del pedido; el botón se oculta antes. El cliente nunca confirma su propio pago.
+- Si el aviso automático al cliente requiere atención humana, muestra el texto pendiente y abre la conversación en CRM. El backend valida roles y restaurante.
+- «Ver comprobante» abre un diálogo con código e importe del pedido. Solo al abrirlo se solicita el último archivo mediante `GET /payments/{id}/receipt` con autenticación. Revisarlo o descargarlo no cambia el estado del pago.
+- El panel «Pedido y pago» del [CRM](crm.md) reutiliza el mismo visor y las operaciones de cobro para el pedido vinculado a la conversación.
+- Las imágenes PNG y JPEG se pueden ampliar, recorrer y volver a ajustar. El PDF usa el visor integrado cuando está disponible. «Descargar» guarda el mismo archivo con el código del pedido y su extensión, incluso si el visor no puede mostrarlo.
+- El diálogo indica la carga y permite reintentar si falla la solicitud. Al cerrar con la X o Escape se cancela la carga pendiente y se libera la URL temporal. Los datos bancarios se administran en Transferencias.
 
-## Fuente y dependencias
+## Derivaciones
 
-- Código: `src/features/pagos/PaymentsPage.tsx` y `payments.css`; `src/features/derivaciones/HandoffsPage.tsx` y `handoffs.css`; componentes `FilterGroup`, `PaymentBadge`, `Icon`, `PageHeader`, `EmptyState` y `Skeleton`.
-- API:
-  - `GET /payments`: pedido, medio, importe, estado, referencia, `verifiedBy` y `verifiedAt`;
-  - `GET /handoffs`: cliente, motivo, estado, responsable y fecha;
-  - `POST /handoffs/{id}/claim` y `POST /handoffs/{id}/release`.
-- Roles: ambas entradas (grupo Operación) se muestran solo a ADMIN y CAJA; el backend responde 403 a COCINA.
-- Navegación: un pedido abre Pedidos con su número buscado; «Abrir conversación» y «Tomar control» abren el CRM con la conversación seleccionada (`initialConversation`).
+Se mantienen las pestañas Abiertas, En atención y Resueltas, tomar/liberar con dueño y acceso al CRM. Los avisos de pago que no se pudieron enviar automáticamente generan una derivación para que el equipo los atienda.
 
-## Comportamiento visible
+## Pruebas y límites
 
-- **Pagos:**
-  - aviso azul «Solo lectura» con la referencia al ADR-001, y búsqueda por número de pedido o referencia;
-  - filtros como botones con contador: **Estado** (Todos, Por verificar, Pendiente, Rechazado, Confirmado) y **Medio** (los medios presentes: Efectivo, Transferencia, Tarjeta);
-  - tabla ordenada con «Por verificar» primero, marcados con un filete ámbar: pedido (enlace en Geist Mono), medio con icono, importe, insignia de estado, comprobante o referencia, y «Verificado por» con correo y fecha o «Sin verificar»;
-  - en móvil, cada pago es una tarjeta con etiquetas.
-- **Derivaciones:**
-  - pestañas Abiertas, En atención y Resueltas con su contador;
-  - cada derivación muestra una insignia de estado, el cliente, el motivo con icono, hace cuánto se derivó y el responsable («tú» si es quien mira);
-  - acciones: «Tomar control» si está abierta (al tomarla se abre en el CRM), «Liberar control» si es tuya (con confirmación en un `<dialog>`) y «Abrir conversación»;
-  - se recarga cada 20 s mientras la pestaña está visible.
-- Avisos de éxito o error con icono (6 s).
+`npm run build` y `npm run lint`. La revisión visual incluye abrir sin descarga automática, ampliar, descargar y cerrar sin cambiar el pago. La cobertura del servidor corresponde a `ConversationPaymentIntegrationTest` y `PaymentsIntegrationTest`. Sin pasarela ni conciliación bancaria automática. El comprobante basta para pasar a verificación humana. La selección de cuenta y el aviso textual no son requisitos.
 
-## Validaciones y errores
 
-- Un comprobante o una declaración nunca cambia por sí solo el estado del pago; no hay acciones de pago.
-- Tomar solo es posible si la derivación está abierta o ya es de quien la toma; liberar, solo quien la tiene. El backend valida (409 `HANDOFF_TAKEN` / `HANDOFF_NOT_HELD`) y el mensaje se muestra en el aviso.
+## Pago durante el envío (2026-12-14)
 
-## Estados de interfaz
-
-Esqueletos al cargar, `EmptyState` de error con «Reintentar» y vacíos explicados («Nada pendiente», «Ningún pago coincide»).
-
-## Pruebas
-
-- `npm run build` y `npm run lint`; `PaymentsIntegrationTest` y `CrmIntegrationTest` (regla de dueño de las derivaciones); `scripts/smoke.ps1` (COCINA recibe 403 en pagos).
-- Revisión con Chrome sin interfaz como CAJA: Pagos a 1280 px en claro y Derivaciones en oscuro. «Abrir conversación» llevó al CRM con la conversación seleccionada en «Todas».
-
-## TBD / exclusiones
-
-- Confirmar o rechazar pagos, subir comprobantes y la política por medio de pago (ADR-001).
-- El contexto de la derivación se ve en el CRM: `GET /handoffs` no lo incluye.
+La acción de confirmar o rechazar un pago pendiente continúa disponible si el pedido está Enviado; el estado de pago y el estado de entrega se muestran por separado.

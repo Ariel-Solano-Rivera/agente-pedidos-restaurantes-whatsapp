@@ -54,7 +54,7 @@ public class DashboardController {
   public record Task(UUID id, String title, OffsetDateTime scheduledFor) {}
   public record TopDish(String name, int unitsSold) {}
   public record CashToday(BigDecimal collected, BigDecimal receivable) {}
-  public record Summary(String restaurantName, boolean receptionPaused, String pauseReason, OffsetDateTime generatedAt, TopDish topDish, List<Task> tasks, CashToday cash) {}
+  public record Summary(String restaurantName, boolean botEnabled, OffsetDateTime generatedAt, TopDish topDish, List<Task> tasks, CashToday cash) {}
 
   public record Compare<T>(T current, T previous) {}
   public record LostCause(String cause, long count, BigDecimal amount, long previousCount, BigDecimal previousAmount) {}
@@ -72,7 +72,7 @@ public class DashboardController {
         orderReporting.mostSoldDish(restaurantId).map(item -> new TopDish(item.name(), item.unitsSold())).defaultIfEmpty(new TopDish("Sin ventas registradas", 0)),
         tasks(restaurantId).collectList(),
         money ? cashToday(restaurantId).map(java.util.Optional::of) : Mono.just(java.util.Optional.<CashToday>empty()))
-      .map(values -> new Summary(values.getT1().name(), values.getT1().paused(), values.getT1().reason(), OffsetDateTime.now(), values.getT2(), values.getT3(), values.getT4().orElse(null))));
+      .map(values -> new Summary(values.getT1().name(), values.getT1().botEnabled(), OffsetDateTime.now(), values.getT2(), values.getT3(), values.getT4().orElse(null))));
   }
 
   /** Dashboard de ADMIN con comparación frente al período anterior de igual duración. */
@@ -128,8 +128,8 @@ public class DashboardController {
   }
 
   private Mono<Business> business(UUID restaurantId) {
-    return db.sql("SELECT r.name, s.reception_paused, COALESCE(s.pause_reason,'') pause_reason FROM restaurant r JOIN operation_settings s ON s.restaurante_id=r.id WHERE r.id=:r")
-      .bind("r", restaurantId).map((row, metadata) -> new Business(row.get("name", String.class), row.get("reception_paused", Boolean.class), row.get("pause_reason", String.class))).one();
+    return db.sql("SELECT r.name, s.bot_enabled FROM restaurant r JOIN operation_settings s ON s.restaurante_id=r.id WHERE r.id=:r")
+      .bind("r", restaurantId).map((row, metadata) -> new Business(row.get("name", String.class), row.get("bot_enabled", Boolean.class))).one();
   }
 
   private Flux<Task> tasks(UUID restaurantId) {
@@ -137,7 +137,7 @@ public class DashboardController {
       .bind("r", restaurantId).map((row, metadata) -> new Task(row.get("id", UUID.class), row.get("title", String.class), row.get("scheduled_for", OffsetDateTime.class))).all();
   }
 
-  private record Business(String name, boolean paused, String reason) {}
+  private record Business(String name, boolean botEnabled) {}
   private record Clock(String timezone, OffsetDateTime now) {}
   private record Breakdown(List<HourCount> hours, List<Ranked> dishes, List<Ranked> extras, List<FulfillmentShare> fulfillment, long openHandoffs, List<String> soldOut, List<BackwardCount> backwards) {}
 }

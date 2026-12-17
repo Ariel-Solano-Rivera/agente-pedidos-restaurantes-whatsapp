@@ -13,17 +13,19 @@ Lista de pedidos sintéticos con filtros, búsqueda y paginación resueltos en e
 
 ## Comportamiento visible
 
+- La acción de una notificación de pedido puede abrir directamente el detalle mediante `initialOrderId`; al volver, la lista conserva el filtro por código público del pedido.
+
 - Encabezado: título, explicación según el rol y fecha de hoy.
 - Búsqueda: un solo campo para número `PED-…`, nombre o teléfono. Consulta 300 ms después de dejar de escribir.
 - Filtros. El estado sigue como botones (`FilterGroup`: relleno, check y `aria-pressed`); modalidad, fecha y pago son menús desplegables accesibles (`Dropdown`, bloque B): botón «Modalidad: Todas 25» con `aria-haspopup="listbox"` y `aria-expanded`, lista `role="listbox"` con `aria-selected`, flechas, Inicio/Fin, Enter, Esc, cierre al hacer clic fuera y foco de vuelta al botón. Cada grupo tiene «Todos» o «Todas» y cada opción muestra su contador (`GET /orders/facets`).
-  - Estado: los ocho estados (COCINA: Aceptado, En preparación, Listo y Completado).
+  - Estado: los nueve estados (COCINA: Aceptado, En preparación, Listo, Enviado y Finalizado).
   - Modalidad: Todas, Retiro y Entrega.
   - Fecha: Todas, Hoy, Últimos 7 días y Personalizado. Personalizado abre un diálogo con «Desde» y «Hasta» (zona horaria del restaurante, ambos días incluidos); el botón muestra el rango elegido.
   - Pago (oculto para COCINA): Pendiente, Por verificar, Confirmado, Rechazado y No requerido.
 - Orden (bloque B): menú desplegable «Orden» junto al resumen con «Más recientes primero» (por defecto) y «Más antiguos primero»; envía `sort=CREATED_DESC|CREATED_ASC`, vuelve a la página 1 y «Limpiar filtros» lo restablece.
 - Bajo los filtros: «N pedidos con los filtros elegidos» y «Limpiar filtros» cuando hay algún filtro o búsqueda. Cambiar un filtro vuelve a la página 1. En móvil los filtros se pliegan tras el botón «Filtros», que muestra cuántos hay activos.
 - Tarjetas en cuadrícula (mínimo 320 px). Cada una muestra el número `PED-XXXXXXXX` destacado en Geist Mono, el tiempo desde la recepción y la hora, la insignia de estado, el cliente, el teléfono, la modalidad con icono, el resumen de unidades y, salvo para COCINA, la insignia de pago y el total. Un filete superior repite el color de los estados activos.
-- Acciones compactas (bloque B), siempre a partir de `allowedTransitions`: un botón principal con la siguiente acción en una palabra («Aceptar», «Preparar», «Listo», «Completar»; `shortLabel`), «Cobrado» como acción corta cuando el pedido trae `paymentId` y su pago está Pendiente o Por verificar (ADMIN y CAJA), y un menú «⋯» (`ActionMenu`, `aria-haspopup="menu"`, teclado) con «Ver detalle», el retroceso («Volver a Aceptado», «Volver a En preparación») y «Rechazar» o «Cancelar pedido» en rojo. El número `PED-…` también abre el detalle; al volver se conservan los filtros, la página y la posición. Sin flechas ni textos largos; el diálogo de confirmación conserva el texto completo (`actionLabel`).
+- Acciones compactas (bloque B), siempre a partir de `allowedTransitions`: un botón principal con la siguiente acción en una palabra («Aceptar», «Preparar», «Listo», «Enviar», «Finalizar»; `shortLabel`), «Cobrado» como acción corta cuando el pedido trae `paymentId` y su pago está Pendiente o Por verificar (ADMIN y CAJA), y un menú «⋯» (`ActionMenu`, `aria-haspopup="menu"`, teclado) con «Ver detalle», el retroceso («Volver a Aceptado», «Volver a En preparación») y «Rechazar» o «Cancelar pedido» en rojo. El número `PED-…` también abre el detalle; al volver se conservan los filtros, la página y la posición. Sin flechas ni textos largos; el diálogo de confirmación conserva el texto completo (`actionLabel`).
 - ADMIN y CAJA confirman cada acción en un diálogo con origen → destino (insignias) y el cliente:
   - Retroceder exige un motivo de la lista (Se avanzó por error, El cliente cambió el pedido, Falta un producto, Otro motivo), presentado como opciones de 44 px. El detalle es obligatorio solo con «Otro motivo», y el diálogo recuerda que retroceder no libera la reserva ni cambia el pago.
   - Las acciones destructivas muestran un aviso rojo.
@@ -58,3 +60,8 @@ Lista de pedidos sintéticos con filtros, búsqueda y paginación resueltos en e
 - El tablero de cocina con arrastrar y soltar vive en `cocina.md`.
 - Actualización automática de la lista; número correlativo por restaurante (TBD en el backend).
 - Reserva efectiva y vencimiento. La creación de una solicitud con carrito se prueba desde `carrito-conversacional.md`; al confirmar aparece con el mismo estado pendiente y controles de esta pantalla.
+
+
+## Enviado para domicilio (2026-12-14)
+
+La lista añade el filtro e insignia Enviado, con color e icono propios. Las acciones llegan de `allowedTransitions`: un domicilio listo ofrece «Enviar» y, tras marcarlo, «Finalizar»; un retiro listo ofrece directamente «Finalizar». COCINA ve el estado en el historial sin poder ejecutarlo. Los controles de cobro siguen disponibles durante Enviado.

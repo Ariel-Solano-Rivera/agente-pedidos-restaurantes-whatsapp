@@ -54,7 +54,7 @@ public class WhatsAppWebhookController {
     return service.acceptAll(messages).thenReturn(ResponseEntity.ok().build());
   }
 
-  private static List<IncomingMessage> messages(JsonNode root) {
+  static List<IncomingMessage> messages(JsonNode root) {
     if (!"whatsapp_business_account".equals(root.path("object").asText())) return List.of();
     List<IncomingMessage> result = new ArrayList<>();
     for (JsonNode entry : root.path("entry")) {
@@ -71,7 +71,11 @@ public class WhatsAppWebhookController {
           String type = message.path("type").asText("unknown");
           if (from.isBlank() || id.isBlank() || phoneNumberId.isBlank()) continue;
           String text = "text".equals(type) ? message.path("text").path("body").asText("") : "";
-          result.add(new IncomingMessage(businessAccountId, phoneNumberId, from, names.getOrDefault(from, ""), id, type, text));
+          String buttonActionId = "interactive".equals(type) && "button_reply".equals(message.path("interactive").path("type").asText())
+            ? message.path("interactive").path("button_reply").path("id").asText("") : "";
+          JsonNode media = message.path(type);
+          result.add(new IncomingMessage(businessAccountId, phoneNumberId, from, names.getOrDefault(from, ""), id, type, text,
+              media.path("id").asText(""), media.path("mime_type").asText(""), media.path("filename").asText("comprobante"), media.path("caption").asText(""), buttonActionId));
         }
       }
     }

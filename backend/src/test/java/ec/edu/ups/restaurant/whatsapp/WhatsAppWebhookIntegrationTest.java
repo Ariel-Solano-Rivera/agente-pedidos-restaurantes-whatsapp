@@ -3,6 +3,7 @@ package ec.edu.ups.restaurant.whatsapp;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static ec.edu.ups.restaurant.agente.ScriptedModel.call;
 import static ec.edu.ups.restaurant.agente.ScriptedModel.text;
@@ -12,23 +13,28 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import ec.edu.ups.restaurant.agente.LanguageModelPort;
+import ec.edu.ups.restaurant.agente.ConversationCartService;
+import ec.edu.ups.restaurant.agente.OrderConfirmationButtonService;
 import ec.edu.ups.restaurant.agente.ScriptedModel;
 import ec.edu.ups.restaurant.common.ApiException;
 import ec.edu.ups.restaurant.support.IntegrationTest;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.mockito.ArgumentCaptor;
 import reactor.core.publisher.Mono;
 
 class WhatsAppWebhookIntegrationTest extends IntegrationTest {
@@ -36,17 +42,66 @@ class WhatsAppWebhookIntegrationTest extends IntegrationTest {
   private static final String VERIFY = "webhook-integration-verify";
   private static final String PHONE = "test-phone-1";
   private static final String ACCOUNT = "test-account-1";
+  private static final String KAPSO_PHONE = "597907523413541";
+  private static final String KAPSO_SECRET = "kapso-webhook-test-secret";
   private static final String RESTAURANT = "11111111-1111-1111-1111-111111111111";
   private static final String FROM = "593999111222";
   private static final String FROM_ALLERGY = "593999111223";
 
   @MockBean LanguageModelPort languageModel;
   @MockBean WhatsAppMessageSender sender;
+  @Autowired ConversationCartService carts;
   private ScriptedModel model;
 
   @BeforeEach
   void scriptedModel() {
     model = new ScriptedModel(languageModel);
+    db.sql("UPDATE operation_settings SET bot_enabled=true WHERE restaurante_id=:r")
+      .bind("r", UUID.fromString(RESTAURANT)).fetch().rowsUpdated().block();
+    openEveryDay(java.util.UUID.fromString(RESTAURANT));
+  }
+
+  @Test
+  void manualModeReceivesAndSendsThroughCrmWithoutCallingDinia() throws Exception {
+    String from = "593999" + (100000 + new java.util.Random().nextInt(800000));
+    String inbound = "wamid.manual." + UUID.randomUUID();
+    String outbound = "wamid.staff." + UUID.randomUUID();
+    String idempotency = UUID.randomUUID().toString();
+    try {
+      as(CAJA).put().uri("/api/v1/admin/operation/bot").bodyValue(Map.of("enabled", false))
+        .exchange().expectStatus().isForbidden();
+      as(ADMIN).put().uri("/api/v1/admin/operation/bot").bodyValue(Map.of("enabled", false))
+        .exchange().expectStatus().isOk().expectBody().jsonPath("$.enabled").isEqualTo(false);
+      as(OTHER_ADMIN).get().uri("/api/v1/operation/bot").exchange().expectStatus().isOk()
+        .expectBody().jsonPath("$.enabled").isEqualTo(true);
+      post(payload(inbound, "Hola, quisiera consultar el menú", "text", from)).expectStatus().isOk();
+      assertThat(status(inbound)).isEqualTo("SKIPPED");
+      assertThat(model.requests).isEmpty();
+
+      UUID conversation = db.sql("SELECT id FROM conversation WHERE restaurante_id=:r AND external_thread_id=:thread")
+        .bind("r", UUID.fromString(RESTAURANT)).bind("thread", from)
+        .map((row, meta) -> row.get("id", UUID.class)).one().block();
+      UUID handoff = db.sql("SELECT id FROM human_handoff WHERE restaurante_id=:r AND conversation_id=:c AND status='OPEN'")
+        .bind("r", UUID.fromString(RESTAURANT)).bind("c", conversation)
+        .map((row, meta) -> row.get("id", UUID.class)).one().block();
+      assertThat(handoff).isNotNull();
+      as(ADMIN).post().uri("/api/v1/handoffs/" + handoff + "/claim").exchange().expectStatus().isNoContent();
+      when(sender.sendText(eq(PHONE), eq(from), eq("Hola, tenemos encebollado y limonada.")))
+        .thenReturn(Mono.just(new WhatsAppMessageSender.SentMessage(outbound)));
+      String route = "/api/v1/crm/conversations/" + conversation + "/messages";
+      as(ADMIN).post().uri(route).header("Idempotency-Key", idempotency)
+        .bodyValue(Map.of("body", "Hola, tenemos encebollado y limonada."))
+        .exchange().expectStatus().isCreated().expectBody().jsonPath("$.deliveryStatus").isEqualTo("SENT");
+      as(ADMIN).post().uri(route).header("Idempotency-Key", idempotency)
+        .bodyValue(Map.of("body", "Hola, tenemos encebollado y limonada."))
+        .exchange().expectStatus().isCreated().expectBody().jsonPath("$.deliveryStatus").isEqualTo("SENT");
+      verify(sender, times(1)).sendText(eq(PHONE), eq(from), eq("Hola, tenemos encebollado y limonada."));
+      as(ADMIN).post().uri("/api/v1/handoffs/" + handoff + "/release").exchange()
+        .expectStatus().isEqualTo(409).expectBody().jsonPath("$.code").isEqualTo("BOT_DISABLED");
+    } finally {
+      as(ADMIN).put().uri("/api/v1/admin/operation/bot").bodyValue(Map.of("enabled", true))
+        .exchange().expectStatus().isOk();
+    }
   }
 
   @DynamicPropertySource
@@ -56,6 +111,55 @@ class WhatsAppWebhookIntegrationTest extends IntegrationTest {
     registry.add("app.whatsapp.phone-number-id", () -> PHONE);
     registry.add("app.whatsapp.business-account-id", () -> ACCOUNT);
     registry.add("app.whatsapp.restaurant-id", () -> RESTAURANT);
+    registry.add("app.kapso.phone-number-id", () -> KAPSO_PHONE);
+    registry.add("app.kapso.restaurant-id", () -> RESTAURANT);
+    registry.add("app.kapso.webhook-secret", () -> KAPSO_SECRET);
+  }
+
+  @Test
+  void kapsoRawMetaWebhookValidatesItsOwnSignatureAndDeduplicatesMessages() throws Exception {
+    String from = "593999" + (100000 + new java.util.Random().nextInt(800000));
+    String inbound = "wamid.kapso." + UUID.randomUUID();
+    String payload = payload(inbound, "Hola desde Kapso", "text", from)
+      .replace("\"phone_number_id\":\"" + PHONE + "\"", "\"phone_number_id\":\"" + KAPSO_PHONE + "\"");
+    try {
+      as(ADMIN).put().uri("/api/v1/admin/operation/bot").bodyValue(Map.of("enabled", false))
+        .exchange().expectStatus().isOk();
+      client.post().uri("/webhooks/kapso").contentType(MediaType.APPLICATION_JSON)
+        .header("X-Webhook-Signature", kapsoSignature(payload)).bodyValue(payload).exchange().expectStatus().isOk();
+      client.post().uri("/webhooks/kapso").contentType(MediaType.APPLICATION_JSON)
+        .header("X-Webhook-Signature", kapsoSignature(payload)).bodyValue(payload).exchange().expectStatus().isOk();
+      Integer count = db.sql("SELECT count(*) AS count FROM conversation_message WHERE external_message_id=:id")
+        .bind("id", inbound).map((row, meta) -> row.get("count", Long.class).intValue()).one().block();
+      assertThat(count).isEqualTo(1);
+      String kapsoId = "wamid.kapso.v2." + UUID.randomUUID();
+      String kapsoEvent = "{\"phone_number_id\":\"" + KAPSO_PHONE + "\",\"message\":{\"id\":\"" + kapsoId
+        + "\",\"from\":\"" + from + "\",\"type\":\"text\",\"text\":{\"body\":\"Hola en v2\"},"
+        + "\"kapso\":{\"direction\":\"inbound\"}},\"conversation\":{\"phone_number\":\"" + from
+        + "\",\"contact_name\":\"Cliente Kapso\"}}";
+      client.post().uri("/webhooks/kapso").contentType(MediaType.APPLICATION_JSON)
+        .header("X-Webhook-Event", "whatsapp.message.received")
+        .header("X-Webhook-Signature", kapsoSignature(kapsoEvent)).bodyValue(kapsoEvent).exchange().expectStatus().isOk();
+      Integer v2Count = db.sql("SELECT count(*) AS count FROM conversation_message WHERE external_message_id=:id")
+        .bind("id", kapsoId).map((row, meta) -> row.get("count", Long.class).intValue()).one().block();
+      assertThat(v2Count).isEqualTo(1);
+      assertThat(model.requests).isEmpty();
+      client.post().uri("/webhooks/kapso").contentType(MediaType.APPLICATION_JSON)
+        .header("X-Webhook-Signature", "00".repeat(32)).bodyValue(payload).exchange().expectStatus().isUnauthorized();
+      String wrongPhone = payload.replace("\"phone_number_id\":\"" + KAPSO_PHONE + "\"", "\"phone_number_id\":\"other\"");
+      client.post().uri("/webhooks/kapso").contentType(MediaType.APPLICATION_JSON)
+        .header("X-Webhook-Signature", kapsoSignature(wrongPhone)).bodyValue(wrongPhone).exchange()
+        .expectStatus().isBadRequest().expectBody().jsonPath("$.code").isEqualTo("KAPSO_PHONE_MISMATCH");
+    } finally {
+      as(ADMIN).put().uri("/api/v1/admin/operation/bot").bodyValue(Map.of("enabled", true))
+        .exchange().expectStatus().isOk();
+    }
+  }
+
+  private static String kapsoSignature(String payload) throws Exception {
+    Mac mac = Mac.getInstance("HmacSHA256");
+    mac.init(new SecretKeySpec(KAPSO_SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+    return HexFormat.of().formatHex(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
   }
 
   @Test
@@ -74,6 +178,26 @@ class WhatsAppWebhookIntegrationTest extends IntegrationTest {
     client.post().uri("/webhooks/whatsapp").contentType(MediaType.APPLICATION_JSON)
       .header("X-Hub-Signature-256", "sha256=00").bodyValue(payload).exchange()
       .expectStatus().isUnauthorized().expectBody().jsonPath("$.code").isEqualTo("WHATSAPP_SIGNATURE_INVALID");
+  }
+
+  @Test
+  void customerCanRestartTheSameWhatsAppChatWithoutErasingOrdersOrUsingOldContext() throws Exception {
+    String from = "593999" + (100000 + new java.util.Random().nextInt(800000));
+    model.script(request -> call("agregar_unidades", """
+        {"items":[{"plato":"Encebollado clásico","variante":null,"cantidad":1,"extras":[],"sin":[]}]}
+        """), request -> text("Agregué tu encebollado."), request -> text("¿Qué deseas consultar?"));
+    when(sender.sendText(eq(PHONE), eq(from), anyString())).thenAnswer(invocation ->
+      Mono.just(new WhatsAppMessageSender.SentMessage("wamid.restart.reply." + UUID.randomUUID())));
+
+    post(payload("wamid.restart.before." + UUID.randomUUID(), "Quiero un encebollado", "text", from)).expectStatus().isOk();
+    assertThat(cartUnits(from)).hasSize(1);
+    post(payload("wamid.restart.command." + UUID.randomUUID(), "reiniciar conversación", "text", from)).expectStatus().isOk();
+    assertThat(cartUnits(from)).isEmpty();
+    post(payload("wamid.restart.after." + UUID.randomUUID(), "Hola de nuevo", "text", from)).expectStatus().isOk();
+
+    assertThat(model.requests).hasSize(3);
+    String context = ((LanguageModelPort.UserInput) model.requests.get(2).transcript().getFirst()).text();
+    assertThat(context).contains("Carrito: vacío").doesNotContain("Quiero un encebollado");
   }
 
   @Test
@@ -132,7 +256,7 @@ class WhatsAppWebhookIntegrationTest extends IntegrationTest {
 
     post(payload("wamid.loop." + UUID.randomUUID(), "Quiero un encebollado sin cebolla y una limonada", "text", from)).expectStatus().isOk();
 
-    verify(sender).sendText(PHONE, from, reply);
+    verify(sender).sendText(eq(PHONE), eq(from), argThat(body -> body.startsWith("Hola, soy Dinia, tu mesera virtual") && body.endsWith(reply)));
     assertThat(cartUnits(from)).containsExactly("Encebollado clásico:Cebolla", "Limonada:");
     Long linked = db.sql("SELECT count(*) c FROM agent_tool_call t JOIN conversation_message m ON m.id=t.reply_message_id "
         + "WHERE t.restaurante_id=:r AND m.external_message_id=:m AND t.tool_name='agregar_unidades' AND t.result_code='OK'")
@@ -141,6 +265,47 @@ class WhatsAppWebhookIntegrationTest extends IntegrationTest {
       .bind("r", UUID.fromString(RESTAURANT)).bind("m", outbound).map((row, metadata) -> row.get("c", Long.class)).one().block();
     assertThat(linked).isEqualTo(1L);
     assertThat(turns).isEqualTo(1L);
+  }
+
+  @Test
+  void sendsSummaryAsOneButtonAndConfirmsTheMatchingClickOnlyOnce() throws Exception {
+    String from = "593999" + (100000 + new java.util.Random().nextInt(800000));
+    when(sender.sendText(eq(PHONE), eq(from), anyString()))
+      .thenAnswer(inv -> Mono.just(new WhatsAppMessageSender.SentMessage("wamid.text." + UUID.randomUUID())));
+    when(sender.sendConfirmation(eq(PHONE), eq(from), anyString(), anyString()))
+      .thenAnswer(inv -> Mono.just(new WhatsAppMessageSender.SentMessage("wamid.button." + UUID.randomUUID())));
+    model.script(request -> text("Hola, ¿qué deseas pedir?"));
+    post(payload("wamid.hello." + UUID.randomUUID(), "Hola", "text", from)).expectStatus().isOk();
+    UUID conversationId = db.sql("SELECT id FROM conversation WHERE restaurante_id=:r AND external_thread_id=:thread")
+      .bind("r", UUID.fromString(RESTAURANT)).bind("thread", from)
+      .map((row, meta) -> row.get("id", UUID.class)).one().block();
+    var variant = carts.catalog(UUID.fromString(RESTAURANT)).block().stream().flatMap(dish -> dish.variants().stream())
+      .filter(ConversationCartService.CatalogVariant::available).findFirst().orElseThrow();
+    carts.add(UUID.fromString(RESTAURANT), conversationId,
+      new ConversationCartService.AddItem(variant.id(), 1, List.of(), List.of(), List.of())).block();
+    var ready = carts.checkout(UUID.fromString(RESTAURANT), conversationId,
+      new ConversationCartService.Checkout("PICKUP", "Cliente de prueba", "+593999111222",
+        java.time.OffsetDateTime.now(carts.restaurantZone(UUID.fromString(RESTAURANT)).block()).plusMinutes(5).withNano(0),
+        null, null, null)).block();
+    String total = ready.total().setScale(2).toPlainString();
+    model.script(request -> text("Resumen de tu pedido. Total $" + total + ". ¿Confirmas?"));
+    post(payload("wamid.summary." + UUID.randomUUID(), "Muéstrame el resumen", "text", from)).expectStatus().isOk();
+    ArgumentCaptor<String> action = ArgumentCaptor.forClass(String.class);
+    verify(sender).sendConfirmation(eq(PHONE), eq(from), argThat(body -> body.startsWith("Para confirmar, pulsa el botón «Confirmar pedido» de este mensaje.\n\n") && body.contains(total)), action.capture());
+    UUID summaryId = OrderConfirmationButtonService.summaryId(action.getValue());
+    assertThat(summaryId).isNotNull();
+    int callsBeforeClick = model.requests.size();
+
+    String click = buttonPayload("wamid.click." + UUID.randomUUID(), from, action.getValue());
+    post(click).expectStatus().isOk();
+    post(click).expectStatus().isOk();
+    var confirmed = carts.cart(UUID.fromString(RESTAURANT), conversationId).block();
+    assertThat(confirmed.status()).isEqualTo("SUBMITTED");
+    assertThat(model.requests).hasSize(callsBeforeClick);
+    Long count = db.sql("SELECT count(*) n FROM customer_order WHERE id=:id AND status='PENDING_DECISION'")
+      .bind("id", confirmed.submittedOrderId()).map((row, meta) -> row.get("n", Long.class)).one().block();
+    assertThat(count).isEqualTo(1L);
+    verify(sender).sendText(eq(PHONE), eq(from), argThat(body -> body.contains("pendiente de aceptación")));
   }
 
   @Test
@@ -206,5 +371,12 @@ class WhatsAppWebhookIntegrationTest extends IntegrationTest {
       + "\"messaging_product\":\"whatsapp\",\"metadata\":{\"display_phone_number\":\"15551862865\",\"phone_number_id\":\"" + PHONE + "\"},"
       + "\"contacts\":[{\"profile\":{\"name\":\"Cliente de prueba\"},\"wa_id\":\"" + from + "\"}],"
       + "\"messages\":[{\"from\":\"" + from + "\",\"id\":\"" + id + "\",\"timestamp\":\"1758254144\",\"type\":\"" + type + "\"," + content + "}]}}]}]}";
+  }
+
+  private static String buttonPayload(String id, String from, String actionId) {
+    return "{\"object\":\"whatsapp_business_account\",\"entry\":[{\"id\":\"" + ACCOUNT + "\",\"changes\":[{\"field\":\"messages\",\"value\":{"
+      + "\"metadata\":{\"phone_number_id\":\"" + PHONE + "\"},\"contacts\":[{\"wa_id\":\"" + from + "\",\"profile\":{\"name\":\"Cliente de prueba\"}}],"
+      + "\"messages\":[{\"from\":\"" + from + "\",\"id\":\"" + id + "\",\"type\":\"interactive\","
+      + "\"interactive\":{\"type\":\"button_reply\",\"button_reply\":{\"id\":\"" + actionId + "\",\"title\":\"Confirmar pedido\"}}}]}}]}]}";
   }
 }

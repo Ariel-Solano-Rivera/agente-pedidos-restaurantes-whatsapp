@@ -1,6 +1,7 @@
 package ec.edu.ups.restaurant.pedidos;
 
 import ec.edu.ups.restaurant.common.ApiException;
+import ec.edu.ups.restaurant.pagos.PaymentWorkflowService;
 import ec.edu.ups.restaurant.pedidos.OrderTransitionPolicy.Role;
 import ec.edu.ups.restaurant.pedidos.OrderTransitionPolicy.Transition;
 import ec.edu.ups.restaurant.security.AppPrincipal;
@@ -32,10 +33,12 @@ import reactor.core.publisher.Mono;
 public class OrderController {
   private final DatabaseClient db;
   private final TransactionalOperator tx;
+  private final PaymentWorkflowService payments;
 
-  public OrderController(DatabaseClient db, TransactionalOperator tx) {
+  public OrderController(DatabaseClient db, TransactionalOperator tx, PaymentWorkflowService payments) {
     this.db = db;
     this.tx = tx;
+    this.payments = payments;
   }
 
   public record Page<T>(List<T> items, int page, int size, long total) {}
@@ -71,7 +74,7 @@ public class OrderController {
           return new Summary(row.get("id", UUID.class), code(row.get("id", UUID.class)), current, kitchen ? null : row.get("payment_status", String.class),
             kitchen ? null : row.get("payment_id", UUID.class), row.get("fulfillment_mode", String.class), row.get("customer_name", String.class), row.get("customer_phone", String.class),
             row.get("items", String.class), kitchen ? null : row.get("total", BigDecimal.class), row.get("created_at", OffsetDateTime.class),
-            OrderTransitionPolicy.allowed(current, role));
+            OrderTransitionPolicy.allowed(current, row.get("fulfillment_mode", String.class), role));
         }).all().collectList();
       return Mono.zip(items, total).map(values -> new Page<>(values.getT1(), filter.page(), filter.size(), values.getT2()));
     });
@@ -139,7 +142,7 @@ public class OrderController {
       .all()
       .flatMapSequential(base -> units(restaurantId, base.id, true).collectList().map(units ->
         new BoardCard(base.id, code(base.id), base.status, base.mode, base.customer, base.pickupTime, base.zone, base.created, base.since, units,
-          OrderTransitionPolicy.allowed(base.status, role))), 4)
+          OrderTransitionPolicy.allowed(base.status, base.mode, role))), 4)
       .collectList()
       .map(cards -> new Board(cards, OffsetDateTime.now())));
   }
@@ -152,7 +155,7 @@ public class OrderController {
         + "z.name delivery_zone,o.pickup_time,o.subtotal,o.delivery_fee,o.total,o.confirmed_by_customer_at,du.email decision_by,o.created_at FROM customer_order o "
         + "LEFT JOIN delivery_zone z ON z.id=o.delivery_zone_id AND z.restaurante_id=o.restaurante_id "
         + "LEFT JOIN app_user du ON du.id=o.restaurant_decision_by AND du.restaurante_id=o.restaurante_id "
-        + "WHERE o.id=:id AND o.restaurante_id=:r AND (:k=false OR o.status IN ('ACCEPTED','PREPARING','READY','COMPLETED'))")
+        + "WHERE o.id=:id AND o.restaurante_id=:r AND (:k=false OR o.status IN ('ACCEPTED','PREPARING','READY','DISPATCHED','COMPLETED'))")
       .bind("id", id).bind("r", restaurantId).bind("k", kitchen)
       .map((row, metadata) -> new Base(row.get("id", UUID.class), row.get("status", String.class), row.get("payment_status", String.class), row.get("fulfillment_mode", String.class),
         row.get("customer_name", String.class), row.get("customer_phone", String.class), row.get("delivery_address", String.class), row.get("delivery_reference", String.class),
@@ -164,7 +167,7 @@ public class OrderController {
         List<HistoryRow> rows = values.getT2();
         return new Detail(base.id, code(base.id), base.status, kitchen ? null : base.paymentStatus, base.mode, base.customer, base.phone, base.address, base.reference, base.zone,
           base.pickupTime, kitchen ? null : base.subtotal, kitchen ? null : base.fee, kitchen ? null : base.total, base.confirmed, base.decisionBy, base.created, values.getT1(),
-          OrderTransitionPolicy.allowed(base.status, role), rows.stream().map(HistoryRow::entry).toList());
+          OrderTransitionPolicy.allowed(base.status, base.mode, role), rows.stream().map(HistoryRow::entry).toList());
       })));
   }
 
@@ -178,11 +181,13 @@ public class OrderController {
     return Tenant.restaurantId().flatMap(restaurantId -> tx.transactional(
       register(restaurantId, "ORDER_TRANSITION:" + id, idempotencyKey, id)
         .flatMap(ignored -> lockStatus(restaurantId, id, role).flatMap(current -> {
-          String changeType = OrderTransitionPolicy.validate(current, target, role, input.reasonCode(), input.reason());
+          String changeType = OrderTransitionPolicy.validate(current.status(), target, current.mode(), role, input.reasonCode(), input.reason());
           var reasonCode = OrderTransitionPolicy.RETROCESO.equals(changeType) ? OrderTransitionPolicy.parseReason(input.reasonCode()).name() : null;
-          return apply(restaurantId, id, current, target, changeType, reasonCode, input.reason(), user, role);
+          return apply(restaurantId, id, current.status(), target, changeType, reasonCode, input.reason(), user, role);
         }))
-        .switchIfEmpty(currentResult(restaurantId, id))));
+        .switchIfEmpty(currentResult(restaurantId, id)))
+      .flatMap(result -> "REPETIDO".equals(result.changeType()) ? Mono.just(result)
+        : payments.afterDecision(restaurantId, id, result.status()).onErrorResume(error -> Mono.empty()).thenReturn(result)));
   }
 
   private Mono<TransitionResult> apply(UUID restaurantId, UUID orderId, String current, String target, String changeType, String reasonCode, String reason, AppPrincipal user, Role role) {
@@ -208,10 +213,12 @@ public class OrderController {
       .map((row, metadata) -> row.get("id", UUID.class)).one();
   }
 
-  private Mono<String> lockStatus(UUID restaurantId, UUID orderId, Role role) {
-    return db.sql("SELECT status FROM customer_order WHERE id=:id AND restaurante_id=:r FOR UPDATE").bind("id", orderId).bind("r", restaurantId)
-      .map((row, metadata) -> row.get("status", String.class)).one()
-      .filter(status -> role != Role.COCINA || OrderTransitionPolicy.KITCHEN_VISIBLE.contains(status))
+  private record LockedOrder(String status, String mode) {}
+
+  private Mono<LockedOrder> lockStatus(UUID restaurantId, UUID orderId, Role role) {
+    return db.sql("SELECT status,fulfillment_mode FROM customer_order WHERE id=:id AND restaurante_id=:r FOR UPDATE").bind("id", orderId).bind("r", restaurantId)
+      .map((row, metadata) -> new LockedOrder(row.get("status", String.class), row.get("fulfillment_mode", String.class))).one()
+      .filter(order -> role != Role.COCINA || OrderTransitionPolicy.KITCHEN_VISIBLE.contains(order.status()))
       .switchIfEmpty(Mono.error(notFound()));
   }
 

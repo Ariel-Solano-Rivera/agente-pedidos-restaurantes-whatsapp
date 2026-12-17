@@ -43,3 +43,8 @@ Recupera hasta cinco platos verificables para enriquecer una respuesta del agent
 
 - Definir el conjunto formal de evaluación y umbrales de precisión/recobrado.
 - Incorporar embeddings/pgvector solo si la evaluación demuestra que la recuperación textual no cubre las expresiones imprecisas objetivo.
+
+
+## Composición verificada (2026-12-14)
+
+El catálogo del agente, `buscar_menu` y `ver_plato` leen `dish.informational_ingredients` vigente. La herramienta indica `ingredientes_registrados`; cuando es falso, Dinia debe reconocer que no dispone de la lista y ofrecer consultar al personal. El nombre del plato, la descripción general, los extras y los retirables no autorizan a inferir una composición completa. Cambiar la ficha actualiza las próximas respuestas sin reindexar.

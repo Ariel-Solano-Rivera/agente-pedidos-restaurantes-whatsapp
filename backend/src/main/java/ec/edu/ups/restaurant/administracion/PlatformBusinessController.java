@@ -56,7 +56,7 @@ public class PlatformBusinessController {
         UUID businessId = UUID.randomUUID(); UUID adminId = UUID.randomUUID();
         return db.sql("INSERT INTO restaurant(id,name,address,contact) VALUES(:id,:name,NULLIF(:address,''),NULLIF(:contact,''))")
           .bind("id", businessId).bind("name", name).bind("address", address).bind("contact", contact).fetch().rowsUpdated()
-          .then(db.sql("INSERT INTO operation_settings(restaurante_id,reception_paused) VALUES(:id,false)").bind("id", businessId).fetch().rowsUpdated())
+          .then(db.sql("INSERT INTO operation_settings(restaurante_id) VALUES(:id)").bind("id", businessId).fetch().rowsUpdated())
           .then(db.sql("INSERT INTO platform_business_billing(restaurante_id,monthly_amount,currency,due_day) VALUES(:id,0,'USD',15)").bind("id", businessId).fetch().rowsUpdated())
           .then(db.sql("INSERT INTO app_user(id,restaurante_id,name,email,password_hash,role) VALUES(:id,:restaurant,:name,:email,:password,'ADMIN')")
             .bind("id", adminId).bind("restaurant", businessId).bind("name", adminName).bind("email", email).bind("password", passwords.encode(password)).fetch().rowsUpdated())

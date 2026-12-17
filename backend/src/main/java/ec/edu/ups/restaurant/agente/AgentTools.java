@@ -12,7 +12,8 @@ import java.util.Set;
  */
 public final class AgentTools {
   public static final Set<String> MUTATING = Set.of("agregar_unidades", "editar_unidad", "quitar_unidades",
-      "reemplazar_carrito", "registrar_entrega", "confirmar_pedido", "derivar_a_persona");
+      "reemplazar_carrito", "registrar_entrega", "confirmar_pedido", "derivar_a_persona",
+      "elegir_pago", "avisar_pago");
 
   private static final String EMPTY = """
       {"type":"object","properties":{},"required":[],"additionalProperties":false}""";
@@ -51,7 +52,7 @@ public final class AgentTools {
            "required":["unidades"],"additionalProperties":false}"""),
       tool("reemplazar_carrito", "Sustituye todo el carrito cuando el cliente cambia de opinión («mejor solo…»). Conserva los datos de entrega o retiro.",
           "{\"type\":\"object\",\"properties\":{\"items\":" + ITEMS + "},\"required\":[\"items\"],\"additionalProperties\":false}"),
-      tool("registrar_entrega", "Guarda modalidad y datos del cliente. Usa null para lo que no dijo. Si todo queda completo devuelve el resumen.", """
+      tool("registrar_entrega", "Guarda modalidad y datos del cliente. Usa null para lo que no dijo. FALTAN_DATOS enumera los campos obligatorios pendientes; la referencia es opcional. Si todo queda completo devuelve el resumen.", """
           {"type":"object","properties":{
             "modalidad":{"type":["string","null"],"description":"RETIRO o ENTREGA (a domicilio)."},
             "nombre":{"type":["string","null"],"description":"Nombre de quien recibe o retira."},
@@ -64,8 +65,16 @@ public final class AgentTools {
       tool("derivar_a_persona", "Pasa la conversación al personal del restaurante. El agente deja de responder.", """
           {"type":"object","properties":{"motivo":{"type":"string","description":"Motivo breve, sin datos personales."}},
            "required":["motivo"],"additionalProperties":false}"""),
-      tool("estado_operativo", "Indica si el restaurante recibe pedidos, la tarifa de entrega, la hora local y los horarios.", EMPTY),
-      tool("estado_pedido", "Devuelve el estado real de los pedidos recientes del cliente: pendiente, aceptado, en preparación, listo, etc.", EMPTY));
+      tool("estado_operativo", "Consulta la dirección del local para retiro y su enlace de Google Maps, si se reciben pedidos, la tarifa de entrega, la hora local y los horarios.", EMPTY),
+      tool("estado_pedido", "Devuelve el estado real de los pedidos recientes del cliente: pendiente, aceptado, en preparación, listo, etc.", EMPTY),
+      tool("consultar_pago", "Consulta importe, estado y cuentas para transferir tras la aceptación. Usa banco solo si el cliente pide un banco específico. No hay que elegir cuenta.", """
+          {"type":"object","properties":{"pedido":{"type":["string","null"]},"banco":{"type":["string","null"],"description":"Nombre del banco solicitado o null para todas las cuentas"}},
+           "required":["pedido","banco"],"additionalProperties":false}"""),
+      tool("elegir_pago", "Registra transferencia o pago en el local para retiro; domicilio exige transferencia. Los datos bancarios solo se entregan después de la aceptación del restaurante.", """
+          {"type":"object","properties":{"pedido":{"type":["string","null"]},"medio":{"type":"string","description":"TRANSFER o CASH"}},
+           "required":["pedido","medio"],"additionalProperties":false}"""),
+      tool("avisar_pago", "Solo si el cliente avisa espontáneamente que transfirió. Basta con enviar el comprobante para la revisión humana.", """
+          {"type":"object","properties":{"pedido":{"type":["string","null"]}},"required":["pedido"],"additionalProperties":false}"""));
 
   private AgentTools() {}
 

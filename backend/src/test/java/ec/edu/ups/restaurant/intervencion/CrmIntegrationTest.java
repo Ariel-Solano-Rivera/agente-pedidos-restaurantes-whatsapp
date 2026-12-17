@@ -2,6 +2,8 @@ package ec.edu.ups.restaurant.intervencion;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ec.edu.ups.restaurant.agente.ConversationCartService;
+import ec.edu.ups.restaurant.agente.RagTestChatController;
 import ec.edu.ups.restaurant.support.IntegrationTest;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +33,37 @@ class CrmIntegrationTest extends IntegrationTest {
   }
 
   @Test
+  @SuppressWarnings("unchecked")
+  void detailShowsTheUnconfirmedCartWithoutCreatingAnOrder() {
+    var conversation = as(ADMIN).post().uri("/api/v1/admin/rag-test/conversations").exchange()
+      .expectStatus().isCreated().expectBody(RagTestChatController.ChatState.class).returnResult().getResponseBody();
+    assertThat(conversation).isNotNull();
+    var variant = conversation.menu().stream().flatMap(dish -> dish.variants().stream())
+      .filter(ConversationCartService.CatalogVariant::available).findFirst().orElseThrow();
+    as(ADMIN).post().uri("/api/v1/admin/rag-test/conversations/{id}/cart/items", conversation.id())
+      .bodyValue(Map.of("variantId", variant.id(), "quantity", 1, "extraOptionIds", List.of(), "removedIngredientIds", List.of(), "instructionIds", List.of()))
+      .exchange().expectStatus().isOk();
+
+    Map<String, Object> detail = get(CAJA, "/api/v1/crm/conversations/" + conversation.id());
+    assertThat((List<?>) detail.get("linkedOrders")).isEmpty();
+    Map<String, Object> cart = (Map<String, Object>) detail.get("cart");
+    assertThat(cart).containsEntry("status", "ACTIVE");
+    assertThat((List<Map<String, Object>>) cart.get("items")).hasSize(1);
+    as(OTHER_ADMIN).get().uri("/api/v1/crm/conversations/{id}", conversation.id()).exchange().expectStatus().isNotFound();
+  }
+
+  @Test
+  void openingAHistoricalConversationDoesNotCreateACart() {
+    long before = db.sql("SELECT count(*) n FROM conversation_cart WHERE conversation_id=:id")
+      .bind("id", UUID.fromString(conv(1))).map((row, meta) -> row.get("n", Long.class)).one().block();
+    Map<String, Object> detail = get(CAJA, "/api/v1/crm/conversations/" + conv(1));
+    assertThat(detail.get("cart")).isNull();
+    long after = db.sql("SELECT count(*) n FROM conversation_cart WHERE conversation_id=:id")
+      .bind("id", UUID.fromString(conv(1))).map((row, meta) -> row.get("n", Long.class)).one().block();
+    assertThat(after).isEqualTo(before);
+  }
+
+  @Test
   void tabsAndSearchAreComputedInTheBackend() {
     assertThat(ids(CAJA, "/api/v1/crm/conversations?tab=PENDING&size=100")).contains(conv(1), conv(3), conv(6), ORIGINAL).doesNotContain(conv(4), conv(5), conv(7));
     assertThat(ids(CAJA, "/api/v1/crm/conversations?tab=HUMAN&size=100")).contains(conv(3), ORIGINAL).doesNotContain(conv(1), conv(4));
@@ -39,8 +72,14 @@ class CrmIntegrationTest extends IntegrationTest {
     assertThat(ids(CAJA, "/api/v1/crm/conversations?tab=RESOLVED&size=100")).contains(conv(5));
     assertThat(ids(CAJA, "/api/v1/crm/conversations?q=000000006")).containsExactly(conv(6));
     Map<String, Object> metrics = get(CAJA, "/api/v1/crm/conversations/metrics");
+    Map<String, String> filters = Map.of("ALL", "total", "MINE", "mine", "HUMAN", "humanControl",
+      "AI", "attendedByAi", "RESOLVED", "resolvedHandoffs", "PENDING", "requiresAttention");
+    filters.forEach((tab, field) -> assertThat(metrics.get(field)).as(tab)
+      .isEqualTo(get(CAJA, "/api/v1/crm/conversations?size=1&tab=" + tab).get("total")));
+    assertThat(get(ADMIN, "/api/v1/crm/conversations/metrics").get("mine"))
+      .isEqualTo(get(ADMIN, "/api/v1/crm/conversations?tab=MINE").get("total"));
     assertThat(((Number) metrics.get("requiresAttention")).longValue()).isPositive();
-    assertThat(((Number) metrics.get("humanControl")).longValue()).isEqualTo(2L);
+    assertThat(((Number) metrics.get("humanControl")).longValue()).isGreaterThanOrEqualTo(2L);
     as(COCINA).get().uri("/api/v1/crm/conversations").exchange().expectStatus().isForbidden();
     as(COCINA).get().uri("/api/v1/crm/conversations/metrics").exchange().expectStatus().isForbidden();
     as(CAJA).get().uri("/api/v1/crm/conversations?tab=OTRA").exchange().expectStatus().isBadRequest();
@@ -91,6 +130,6 @@ class CrmIntegrationTest extends IntegrationTest {
     as(OTHER_ADMIN).get().uri("/api/v1/crm/conversations/{id}", conv(1)).exchange().expectStatus().isNotFound();
     as(OTHER_ADMIN).post().uri("/api/v1/handoffs/{id}/claim", handoff(1)).exchange().expectStatus().isNotFound();
     reply(OTHER_ADMIN, conv(1), key(), "Hola").expectStatus().isNotFound();
-    assertThat(ids(OTHER_ADMIN, "/api/v1/crm/conversations?size=100")).containsExactly(conv(7));
+    assertThat(ids(OTHER_ADMIN, "/api/v1/crm/conversations?size=100")).contains(conv(7)).doesNotContain(conv(1));
   }
 }

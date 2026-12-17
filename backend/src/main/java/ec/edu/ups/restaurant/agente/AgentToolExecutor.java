@@ -13,6 +13,7 @@ import ec.edu.ups.restaurant.agente.ConversationCartService.FulfillmentInput;
 import ec.edu.ups.restaurant.common.ApiException;
 import ec.edu.ups.restaurant.menurag.MenuRagService;
 import ec.edu.ups.restaurant.pedidos.OrderReportingService;
+import ec.edu.ups.restaurant.pagos.PaymentWorkflowService;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.Normalizer;
@@ -41,6 +42,8 @@ public class AgentToolExecutor {
   private static final Set<String> GENERAL = Set.of("menu", "carta", "opcion", "plato", "comida", "que", "tienen", "tiene", "hay",
       "venden", "vende", "recomienda", "recomendacion", "todo", "disponible", "hoy", "algo", "rico", "almorzar", "almuerzo");
   private static final Set<String> STOPWORDS = Set.of("de", "del", "la", "el", "los", "las", "con", "sin", "un", "una", "y", "para", "al", "en", "extra");
+  private static final Set<String> ORDER_MUTATIONS = Set.of("agregar_unidades", "reemplazar_carrito", "editar_unidad",
+      "quitar_unidades", "registrar_entrega", "confirmar_pedido");
 
   /** Identidad resuelta por el canal: nunca proviene del modelo. */
   public record ToolContext(UUID restaurantId, UUID conversationId, UUID messageId, UUID correlationId, String customerText) {}
@@ -59,17 +62,28 @@ public class AgentToolExecutor {
   private final MenuRagService menu;
   private final ConversationResponseService responses;
   private final OrderReportingService orders;
+  private final PaymentWorkflowService payments;
   private final ObjectMapper mapper = new ObjectMapper();
 
-  public AgentToolExecutor(ConversationCartService carts, MenuRagService menu, ConversationResponseService responses, OrderReportingService orders) {
+  public AgentToolExecutor(ConversationCartService carts, MenuRagService menu, ConversationResponseService responses,
+                           OrderReportingService orders, PaymentWorkflowService payments) {
     this.carts = carts;
     this.menu = menu;
     this.responses = responses;
     this.orders = orders;
+    this.payments = payments;
   }
 
   public Mono<ToolExecution> execute(ToolContext context, String name, String arguments) {
-    return Mono.defer(() -> dispatch(context, name, parse(arguments)))
+    return Mono.defer(() -> {
+      JsonNode args = parse(arguments);
+      if (!ORDER_MUTATIONS.contains(name)) return dispatch(context, name, args);
+      return carts.operationalState(context.restaurantId()).flatMap(state -> state.withinOpeningHoursNow()
+          ? dispatch(context, name, args)
+          : Mono.just(ToolExecution.of(AgentToolResult.failure("FUERA_DE_HORARIO", compact(
+              "hora_local", state.now().format(HOUR), "horarios", state.openingHours(),
+              "pedidos_disponibles_ahora", false), List.of()))));
+    })
         .onErrorResume(InvalidArguments.class, invalid -> Mono.just(ToolExecution.of(AgentToolResult.failure("ARGUMENTOS_INVALIDOS",
             Map.of(), List.of(new ToolError("ARGUMENTOS_INVALIDOS", null, invalid.field, null, null))))))
         .onErrorResume(ApiException.class, error -> Mono.just(ToolExecution.of(AgentToolResult.failure(code(error.code()), Map.of(), List.of()))));
@@ -94,6 +108,12 @@ public class AgentToolExecutor {
       case "derivar_a_persona" -> handoff(context, text(args, "motivo"));
       case "estado_operativo" -> operationalState(context);
       case "estado_pedido" -> orderStatus(context);
+      case "consultar_pago" -> payments.current(context.restaurantId(), context.conversationId(), nullable(args, "pedido"), nullable(args, "banco"))
+          .map(state -> ToolExecution.of(AgentToolResult.success("OK", Map.of("pago", state))));
+      case "elegir_pago" -> payments.choose(context.restaurantId(), context.conversationId(), nullable(args, "pedido"), text(args, "medio"))
+          .map(state -> ToolExecution.of(AgentToolResult.success("PAGO_ELEGIDO", Map.of("pago", state))));
+      case "avisar_pago" -> payments.notice(context.restaurantId(), context.conversationId(), nullable(args, "pedido"), context.messageId())
+          .map(state -> ToolExecution.of(AgentToolResult.success(state.status().equals("PENDING_VERIFICATION") ? "PAGO_POR_VERIFICAR" : "COMPROBANTE_PENDIENTE", Map.of("pago", state))));
       default -> Mono.just(ToolExecution.of(AgentToolResult.failure("FUNCION_DESCONOCIDA", Map.of(), List.of())));
     };
   }
@@ -105,6 +125,7 @@ public class AgentToolExecutor {
       if (!facts.isEmpty()) {
         List<Map<String, Object>> dishes = facts.stream().limit(8).map(fact -> compact(
             "nombre", fact.name(), "categoria", fact.category(), "descripcion", fact.description(), "ingredientes", fact.ingredients(),
+            "ingredientes_registrados", fact.ingredients() != null && !fact.ingredients().isBlank(),
             "variantes", fact.variants(), "extras", fact.extras(), "retirables", fact.removableIngredients(), "disponible", fact.available())).toList();
         // La búsqueda textual devuelve el menú general cuando nada coincide: se informa para no inventar el plato pedido.
         boolean matched = general || facts.stream().anyMatch(fact -> {
@@ -131,7 +152,8 @@ public class AgentToolExecutor {
             "nombre", dish.name(),
             "categoria", fact == null ? null : fact.category(),
             "descripcion", dish.description(),
-            "ingredientes", fact == null ? null : fact.ingredients(),
+            "ingredientes", dish.informationalIngredients(),
+            "ingredientes_registrados", dish.informationalIngredients() != null && !dish.informationalIngredients().isBlank(),
             "variantes", dish.variants().stream().map(variant -> compact("nombre", variant.name(), "precio", money(variant.price()),
                 "disponible", variant.available())).toList(),
             "extras", dish.extras().stream().map(extra -> compact("nombre", extra.name(), "recargo", money(extra.surcharge()))).toList(),
@@ -160,12 +182,11 @@ public class AgentToolExecutor {
       return restart.flatMap(previous -> {
         Mono<Cart> change = replace ? carts.replaceUnits(context.restaurantId(), context.conversationId(), resolved.items())
             : carts.addUnits(context.restaurantId(), context.conversationId(), resolved.items());
-        return change.zipWith(carts.operationalState(context.restaurantId())).flatMap(after -> {
+        return change.flatMap(after -> {
           List<Map<String, Object>> notices = new ArrayList<>(resolved.notices());
           previous.ifPresent(order -> notices.add(notice("PEDIDO_ANTERIOR_ENVIADO", null, orderCode(order))));
-          if (after.getT2().receptionPaused()) notices.add(Map.of("codigo", "RECEPCION_PAUSADA"));
-          List<Integer> added = after.getT1().items().stream().map(CartItem::unitNumber).filter(number -> number > previousMax).toList();
-          return withView(context, after.getT1(), view -> {
+          List<Integer> added = after.items().stream().map(CartItem::unitNumber).filter(number -> number > previousMax).toList();
+          return withView(context, after, view -> {
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("carrito", view);
             data.put(replace ? "unidades_nuevas" : "unidades_agregadas", added);
@@ -307,7 +328,7 @@ public class AgentToolExecutor {
       Cart cart = outcome.cart();
       return ToolExecution.of(switch (outcome.code()) {
         case "PEDIDO_CREADO", "YA_CONFIRMADO" -> AgentToolResult.success(outcome.code(), compact("pedido", orderCode(cart.submittedOrderId()),
-            "total", money(cart.total()), "estado", "PENDIENTE_DE_ACEPTACION_DEL_RESTAURANTE"));
+            "total", money(cart.total()), "modalidad", cart.fulfillmentMode(), "estado", "PENDIENTE_DE_ACEPTACION_DEL_RESTAURANTE"));
         case "FALTAN_DATOS" -> AgentToolResult.failure("FALTAN_DATOS", Map.of("faltan", ConversationCartService.missing(cart)), List.of());
         default -> AgentToolResult.failure(outcome.code(), Map.of(), List.of());
       });
@@ -327,7 +348,8 @@ public class AgentToolExecutor {
         .flatMap(values -> orders.customerHistory(context.restaurantId(), values.getT1()).map(history -> {
           if (history.recent().isEmpty()) return ToolExecution.of(AgentToolResult.success("SIN_PEDIDOS", Map.of()));
           List<Map<String, Object>> recent = history.recent().stream().limit(3).map(order -> compact(
-              "pedido", order.publicCode(), "estado", orderState(order.status()), "total", money(order.total()),
+              "pedido", order.publicCode(), "estado", orderState(order.status()), "modalidad", order.fulfillmentMode(),
+              "en_camino", "DELIVERY".equals(order.fulfillmentMode()) && "DISPATCHED".equals(order.status()), "total", money(order.total()),
               "creado", order.createdAt().atZoneSameInstant(values.getT2()).format(DateTimeFormatter.ofPattern("dd/MM HH:mm")))).toList();
           return ToolExecution.of(AgentToolResult.success("OK", Map.of("pedidos", recent)));
         }))
@@ -340,7 +362,8 @@ public class AgentToolExecutor {
       case "ACCEPTED" -> "ACEPTADO";
       case "PREPARING" -> "EN_PREPARACION";
       case "READY" -> "LISTO";
-      case "COMPLETED" -> "COMPLETADO";
+      case "DISPATCHED" -> "ENVIADO";
+      case "COMPLETED" -> "FINALIZADO";
       case "REJECTED" -> "RECHAZADO";
       case "CANCELLED" -> "CANCELADO";
       case "EXPIRED" -> "VENCIDO";
@@ -350,12 +373,13 @@ public class AgentToolExecutor {
 
   private Mono<ToolExecution> operationalState(ToolContext context) {
     return carts.operationalState(context.restaurantId()).map(state -> ToolExecution.of(AgentToolResult.success("OK", compact(
-        "recepcion", state.receptionPaused() ? "PAUSADA" : "ACTIVA",
-        "motivo_pausa", state.pauseReason() == null || state.pauseReason().isBlank() ? null : state.pauseReason(),
+        "direccion_local", state.restaurantAddress(),
+        "enlace_google_maps_local", state.restaurantMapsUrl(),
         "entrega_disponible", state.deliveryAvailable(),
         "tarifa_entrega", state.deliveryFee() == null ? null : money(state.deliveryFee()),
         "hora_local", state.now().format(HOUR),
-        "horarios", state.openingHours()))));
+        "horarios", state.openingHours(),
+        "pedidos_disponibles_ahora", state.withinOpeningHoursNow()))));
   }
 
   // ---- Resolución de nombres contra el catálogo ----
@@ -637,7 +661,6 @@ public class AgentToolExecutor {
       case "CART_EMPTY" -> "CARRITO_VACIO";
       case "CUSTOMER_PHONE_REQUIRED" -> "TELEFONO_NO_DISPONIBLE";
       case "DELIVERY_FEE_NOT_CONFIGURED" -> "ENTREGA_NO_DISPONIBLE";
-      case "RECEPTION_PAUSED" -> "RECEPCION_PAUSADA";
       default -> "ERROR_TEMPORAL";
     };
   }

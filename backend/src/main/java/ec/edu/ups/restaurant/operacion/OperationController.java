@@ -23,10 +23,10 @@ import reactor.core.publisher.Mono;
 @RestController
 @RequestMapping("/api/v1")
 public class OperationController {
-  private final DatabaseClient db; private final TransactionalOperator tx;
-  public OperationController(DatabaseClient db, TransactionalOperator tx) { this.db=db; this.tx=tx; }
-  public record Settings(boolean receptionPaused,String pauseReason) {}
-  public record SettingsInput(boolean receptionPaused,String pauseReason) {}
+  private final DatabaseClient db; private final TransactionalOperator tx; private final BotModeService botMode;
+  public OperationController(DatabaseClient db, TransactionalOperator tx, BotModeService botMode) { this.db=db; this.tx=tx; this.botMode=botMode; }
+  public record BotSettings(boolean enabled) {}
+  public record BotSettingsInput(@NotNull Boolean enabled) {}
   public record Availability(UUID variantId,String dish,String variant,int onHand,int reserved,boolean soldOut) {}
   public record Adjustment(@NotNull UUID variantId,int delta,@NotBlank String reason) {}
   public record SoldOutInput(@NotNull Boolean soldOut) {}
@@ -37,11 +37,14 @@ public class OperationController {
   public record DeliveryFeeInput(@NotBlank String fee) {}
   public record Schedule(UUID id,int dayOfWeek,LocalTime opensAt,LocalTime closesAt,boolean closed) {}
   public record ScheduleInput(int dayOfWeek,@NotNull LocalTime opensAt,@NotNull LocalTime closesAt,boolean closed) {}
+  public record ScheduleUpdateInput(@NotNull LocalTime opensAt,@NotNull LocalTime closesAt,boolean closed) {}
 
-  @GetMapping("/operation/settings")
-  public Mono<Settings> settings() { return Tenant.restaurantId().flatMap(r -> db.sql("SELECT reception_paused,pause_reason FROM operation_settings WHERE restaurante_id=:r").bind("r",r).map((x,m)->new Settings(x.get("reception_paused",Boolean.class),x.get("pause_reason",String.class))).one()); }
-  @PutMapping("/admin/operation/settings") @PreAuthorize("hasRole('ADMIN')")
-  public Mono<Settings> updateSettings(@Valid @RequestBody SettingsInput input,@AuthenticationPrincipal AppPrincipal user) { return Tenant.restaurantId().flatMap(r -> db.sql("UPDATE operation_settings SET reception_paused=:p,pause_reason=:reason,updated_at=now(),updated_by=:u WHERE restaurante_id=:r").bind("p",input.receptionPaused()).bind("reason",input.pauseReason()==null?"":input.pauseReason()).bind("u",user.id()).bind("r",r).fetch().rowsUpdated().thenReturn(new Settings(input.receptionPaused(),input.pauseReason()))); }
+  @GetMapping("/operation/bot")
+  public Mono<BotSettings> botSettings() { return Tenant.restaurantId().flatMap(r -> botMode.enabled(r).map(BotSettings::new)); }
+  @PutMapping("/admin/operation/bot") @PreAuthorize("hasRole('ADMIN')")
+  public Mono<BotSettings> updateBotSettings(@Valid @RequestBody BotSettingsInput input,@AuthenticationPrincipal AppPrincipal user) {
+    return Tenant.restaurantId().flatMap(r -> botMode.set(r,user.id(),input.enabled()).map(BotSettings::new));
+  }
   @GetMapping("/operation/delivery-fee")
   public Mono<DeliveryFee> deliveryFee() { return Tenant.restaurantId().flatMap(r -> db.sql("SELECT delivery_flat_fee FROM operation_settings WHERE restaurante_id=:r")
     .bind("r", r).map((row, m) -> { java.math.BigDecimal fee = row.get("delivery_flat_fee", java.math.BigDecimal.class); return new DeliveryFee(fee == null ? null : fee.toPlainString()); }).one()); }
@@ -121,7 +124,33 @@ public class OperationController {
       .bind("id",id).bind("r",r).bind("n",i.name()).bind("f",fee).bind("a",i.active()).bind("km",radius).fetch().rowsUpdated()
       .thenReturn(new Zone(id,i.name(),fee.toPlainString(),i.active(),radius.toPlainString())));
   }
-  @GetMapping("/operation/schedules") public Flux<Schedule> schedules(){return Tenant.restaurantId().flatMapMany(r->db.sql("SELECT id,day_of_week,opens_at,closes_at,closed FROM opening_hours WHERE restaurante_id=:r ORDER BY day_of_week").bind("r",r).map((x,m)->new Schedule(x.get("id",UUID.class),x.get("day_of_week",Integer.class),x.get("opens_at",LocalTime.class),x.get("closes_at",LocalTime.class),x.get("closed",Boolean.class))).all());}
-  @PostMapping("/admin/schedules") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasRole('ADMIN')") public Mono<Schedule> schedule(@Valid @RequestBody ScheduleInput i){if(i.dayOfWeek()<0||i.dayOfWeek()>6)return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST,"Día inválido"));UUID id=UUID.randomUUID();return Tenant.restaurantId().flatMap(r->db.sql("INSERT INTO opening_hours(id,restaurante_id,day_of_week,opens_at,closes_at,closed) VALUES(:id,:r,:d,:o,:c,:x)").bind("id",id).bind("r",r).bind("d",i.dayOfWeek()).bind("o",i.opensAt()).bind("c",i.closesAt()).bind("x",i.closed()).fetch().rowsUpdated().thenReturn(new Schedule(id,i.dayOfWeek(),i.opensAt(),i.closesAt(),i.closed())));}
+  @GetMapping("/operation/schedules") public Flux<Schedule> schedules(){return Tenant.restaurantId().flatMapMany(r->db.sql("SELECT id,day_of_week,opens_at,closes_at,closed FROM opening_hours WHERE restaurante_id=:r ORDER BY day_of_week,opens_at,id").bind("r",r).map((x,m)->new Schedule(x.get("id",UUID.class),x.get("day_of_week",Integer.class),x.get("opens_at",LocalTime.class),x.get("closes_at",LocalTime.class),x.get("closed",Boolean.class))).all());}
+  @PostMapping("/admin/schedules") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasRole('ADMIN')")
+  public Mono<Schedule> schedule(@Valid @RequestBody ScheduleInput i){
+    if(i.dayOfWeek()<0||i.dayOfWeek()>6) return Mono.error(new ApiException(HttpStatus.BAD_REQUEST,"SCHEDULE_INVALID","Día inválido."));
+    if(!validSchedule(i.opensAt(),i.closesAt(),i.closed())) return Mono.error(new ApiException(HttpStatus.BAD_REQUEST,"SCHEDULE_INVALID","La hora de cierre debe ser posterior a la apertura."));
+    UUID id=UUID.randomUUID();
+    return Tenant.restaurantId().flatMap(r->db.sql("INSERT INTO opening_hours(id,restaurante_id,day_of_week,opens_at,closes_at,closed) VALUES(:id,:r,:d,:o,:c,:x)")
+      .bind("id",id).bind("r",r).bind("d",i.dayOfWeek()).bind("o",i.closed()?LocalTime.MIDNIGHT:i.opensAt())
+      .bind("c",i.closed()?LocalTime.MIDNIGHT:i.closesAt()).bind("x",i.closed()).fetch().rowsUpdated()
+      .thenReturn(new Schedule(id,i.dayOfWeek(),i.closed()?LocalTime.MIDNIGHT:i.opensAt(),i.closed()?LocalTime.MIDNIGHT:i.closesAt(),i.closed())));
+  }
+  @PutMapping("/admin/schedules/{id}") @PreAuthorize("hasRole('ADMIN')")
+  public Mono<Schedule> updateSchedule(@PathVariable UUID id,@Valid @RequestBody ScheduleUpdateInput i){
+    if(!validSchedule(i.opensAt(),i.closesAt(),i.closed())) return Mono.error(new ApiException(HttpStatus.BAD_REQUEST,"SCHEDULE_INVALID","La hora de cierre debe ser posterior a la apertura."));
+    LocalTime opens=i.closed()?LocalTime.MIDNIGHT:i.opensAt();
+    LocalTime closes=i.closed()?LocalTime.MIDNIGHT:i.closesAt();
+    return Tenant.restaurantId().flatMap(r->db.sql("UPDATE opening_hours SET opens_at=:o,closes_at=:c,closed=:x WHERE id=:id AND restaurante_id=:r RETURNING id,day_of_week,opens_at,closes_at,closed")
+      .bind("o",opens).bind("c",closes).bind("x",i.closed()).bind("id",id).bind("r",r)
+      .map((x,m)->new Schedule(x.get("id",UUID.class),x.get("day_of_week",Integer.class),x.get("opens_at",LocalTime.class),x.get("closes_at",LocalTime.class),x.get("closed",Boolean.class))).one()
+      .switchIfEmpty(Mono.error(new ApiException(HttpStatus.NOT_FOUND,"SCHEDULE_NOT_FOUND","Horario no encontrado."))));
+  }
+  @DeleteMapping("/admin/schedules/{id}") @ResponseStatus(HttpStatus.NO_CONTENT) @PreAuthorize("hasRole('ADMIN')")
+  public Mono<Void> deleteSchedule(@PathVariable UUID id){
+    return Tenant.restaurantId().flatMap(r->db.sql("DELETE FROM opening_hours WHERE id=:id AND restaurante_id=:r")
+      .bind("id",id).bind("r",r).fetch().rowsUpdated()
+      .flatMap(count->count==0 ? Mono.error(new ApiException(HttpStatus.NOT_FOUND,"SCHEDULE_NOT_FOUND","Horario no encontrado.")) : Mono.<Void>empty()));
+  }
+  private boolean validSchedule(LocalTime opens,LocalTime closes,boolean closed){return closed||closes.isAfter(opens);}
   private Mono<Availability> oneAvailability(UUID r,UUID v){return db.sql("SELECT v.id,d.name dish,v.name variant,a.on_hand,a.reserved,a.sold_out FROM availability a JOIN sellable_variant v ON v.id=a.variant_id AND v.restaurante_id=a.restaurante_id JOIN dish d ON d.id=v.dish_id AND d.restaurante_id=v.restaurante_id WHERE a.restaurante_id=:r AND a.variant_id=:v").bind("r",r).bind("v",v).map((x,m)->new Availability(x.get("id",UUID.class),x.get("dish",String.class),x.get("variant",String.class),x.get("on_hand",Integer.class),x.get("reserved",Integer.class),x.get("sold_out",Boolean.class))).one().switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND,"Variante no encontrada")));}
 }

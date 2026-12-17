@@ -38,7 +38,8 @@ export function actionLabel(from: string, transition: Transition) {
   if (target === 'ACCEPTED' && from === 'PENDING_DECISION') return 'Aceptar';
   if (target === 'REJECTED') return 'Rechazar';
   if (target === 'CANCELLED') return 'Cancelar pedido';
-  if (target === 'COMPLETED') return 'Marcar completado';
+  if (target === 'DISPATCHED') return 'Marcar enviado';
+  if (target === 'COMPLETED') return 'Marcar finalizado';
   return `${transition.direction === 'BACKWARD' ? 'Volver a' : 'Pasar a'} ${statusLabel(target)}`;
 }
 
@@ -48,7 +49,8 @@ export function shortLabel(transition: Transition) {
     case 'ACCEPTED': return transition.direction === 'BACKWARD' ? 'Volver a Aceptado' : 'Aceptar';
     case 'PREPARING': return transition.direction === 'BACKWARD' ? 'Volver a En preparación' : 'Preparar';
     case 'READY': return 'Listo';
-    case 'COMPLETED': return 'Completar';
+    case 'DISPATCHED': return 'Enviar';
+    case 'COMPLETED': return 'Finalizar';
     case 'REJECTED': return 'Rechazar';
     case 'CANCELLED': return 'Cancelar pedido';
     default: return statusLabel(transition.targetStatus);

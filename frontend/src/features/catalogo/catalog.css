@@ -13,4 +13,6 @@
 .ct-actions { width: 1%; white-space: nowrap; text-align: right; }
 .ct-count { margin: 0; font-size: var(--text-sm); color: var(--text-muted); }
 .ct-dialog { width: min(480px, calc(100vw - 32px)); }
+.ct-dialog .menu-form .ct-bank-active { display: flex; align-items: center; gap: var(--space-2); }
+.ct-bank-active input { width: 18px; height: 18px; accent-color: var(--action-bg); }
 @media (max-width: 680px) { .ct-panel { padding: var(--space-4); } .ct-panel__head .ds-btn { width: 100%; } }

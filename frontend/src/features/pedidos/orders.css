@@ -42,6 +42,7 @@
 .order-tile[data-status="ACCEPTED"] { --line: var(--st-accepted-line); }
 .order-tile[data-status="PREPARING"] { --line: var(--st-preparing-line); }
 .order-tile[data-status="READY"] { --line: var(--st-ready-line); }
+.order-tile[data-status="DISPATCHED"] { --line: var(--st-dispatched-line); }
 .order-tile[aria-busy="true"] { opacity: .7; }
 .order-tile--loading { gap: var(--space-3); }
 .order-tile__head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-3); }

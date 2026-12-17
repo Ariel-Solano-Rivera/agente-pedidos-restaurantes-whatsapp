@@ -53,4 +53,21 @@ class MenuAvailabilityIntegrationTest extends IntegrationTest {
   void anotherRestaurantDoesNotSeeTheMenu() {
     assertThat(dishes(OTHER_ADMIN)).extracting(item -> item.get("id")).doesNotContain(ENCEBOLLADO, LIMONADA);
   }
+
+  @Test
+  void ingredientDetailsCanBeCreatedAndEditedWithoutLosingTheDish() {
+    Map<String, Object> created = as(ADMIN).post().uri("/api/v1/admin/dishes").bodyValue(Map.of(
+        "categoryId", "11111111-1111-1111-1111-111111111202", "name", "Sopa informativa ficticia", "description", "Plato de prueba",
+        "informationalIngredients", "Pescado, yuca y cilantro", "active", true,
+        "variants", List.of(Map.of("presentationId", "11111111-1111-1111-1111-111111113002", "price", 3.25, "active", true))))
+      .exchange().expectStatus().isCreated().expectBody(new ParameterizedTypeReference<Map<String, Object>>() {}).returnResult().getResponseBody();
+    String id = (String) created.get("id");
+    assertThat(created.get("ingredients")).isEqualTo("Pescado, yuca y cilantro");
+    as(ADMIN).put().uri("/api/v1/admin/dishes/{id}", id).bodyValue(Map.of(
+        "categoryId", created.get("categoryId"), "name", created.get("name"), "description", created.get("description"),
+        "informationalIngredients", "Pescado, yuca y limón", "presentationId", "11111111-1111-1111-1111-111111113002",
+        "price", 3.25, "extras", List.of(), "ingredients", List.of()))
+      .exchange().expectStatus().isOk().expectBody().jsonPath("$.ingredients").isEqualTo("Pescado, yuca y limón");
+    assertThat(dish(CAJA, id).get("ingredients")).isEqualTo("Pescado, yuca y limón");
+  }
 }

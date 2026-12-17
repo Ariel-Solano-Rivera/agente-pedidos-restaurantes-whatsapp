@@ -101,3 +101,7 @@ Carga con `.ds-skeleton`, vacío con `.ds-empty`, error de campo con `.ds-field_
 
 - Las skills locales `impeccable`, `taste-skill` y `animate` que menciona `AGENTS.md` no existen en `.agents/skills/`; se aplicaron sus criterios (jerarquía, dirección visual y animación breve) sin ellas. TBD en `AGENTS.md`.
 - Fuera de alcance: cambios de contratos, permisos o reglas de dominio; cálculo de contraste de la marca en el panel (lo hace el backend).
+
+## Estado Enviado (2026-12-14)
+
+`DISPATCHED` usa insignia con icono de moto y tokens de color propios en temas claro y oscuro. Se muestra junto a texto «Enviado»; `COMPLETED` se presenta como «Finalizado».

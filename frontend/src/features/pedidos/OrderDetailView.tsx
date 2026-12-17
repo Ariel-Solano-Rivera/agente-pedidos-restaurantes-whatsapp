@@ -4,7 +4,8 @@ import { countByName } from '../cocina/groupUnits';
 import { EmptyState, Skeleton } from '../../design/States';
 import { orderStatuses, PaymentBadge, StatusBadge, statusLabel } from '../../design/StatusBadge';
 import { api } from '../../shared/api';
-import { actionLabel, CONFIRMABLE_PAYMENT, dateTime, HistoryEntry, methodLabels, money, OrderDetail, OrderUnit, Payment, reasonLabels, roleLabels, since, Transition } from './orderTypes';
+import { ReceiptDialog, type Payment } from '../pagos/PaymentsPage';
+import { actionLabel, CONFIRMABLE_PAYMENT, dateTime, HistoryEntry, methodLabels, money, OrderDetail, OrderUnit, reasonLabels, roleLabels, since, Transition } from './orderTypes';
 import './order-detail.css';
 
 /** Flujo principal de AGENTS.md, solo para mostrar los próximos pasos en gris; las acciones salen de `allowedTransitions`. */
@@ -29,8 +30,9 @@ function timeline(order: OrderDetail): Step[] {
     })),
   ];
   steps[steps.length - 1] = { ...steps[steps.length - 1], kind: 'current' };
-  const position = MAIN_FLOW.indexOf(order.status);
-  if (position >= 0) for (const status of MAIN_FLOW.slice(position + 1)) steps.push({ key: `n-${status}`, kind: 'next', icon: orderStatuses[status].icon, title: statusLabel(status), status });
+  const flow = order.fulfillmentType === 'DELIVERY' ? [...MAIN_FLOW.slice(0, -1), 'DISPATCHED', 'COMPLETED'] : MAIN_FLOW;
+  const position = flow.indexOf(order.status);
+  if (position >= 0) for (const status of flow.slice(position + 1)) steps.push({ key: `n-${status}`, kind: 'next', icon: orderStatuses[status].icon, title: statusLabel(status), status });
   return steps;
 }
 
@@ -61,6 +63,7 @@ export function OrderDetailView({ auth, orderId, kitchen, busy, notice, onBack, 
   onBack: () => void; onAction: (order: OrderDetail, transition: Transition) => void; onConfirmPayment?: (order: OrderDetail, paymentId: string, amount: number | null) => void;
 }) {
   const [order, setOrder] = useState<OrderDetail>(); const [payments, setPayments] = useState<Payment[] | null>(null); const [error, setError] = useState('');
+  const [preview, setPreview] = useState<Payment>();
   const load = useCallback(async () => {
     setError('');
     try {
@@ -148,11 +151,14 @@ export function OrderDetailView({ auth, orderId, kitchen, busy, notice, onBack, 
               : payments.map(payment => <dl key={payment.id} className="od-facts od-payment">
                 <div><dt>Medio</dt><dd>{methodLabels[payment.method] ?? payment.method}</dd></div>
                 <div><dt>Importe</dt><dd className="ds-num">{money(payment.amount)}</dd></div>
-                <div><dt>Comprobante o referencia</dt><dd>{payment.reference || 'Sin referencia'}</dd></div>
+                <div><dt>Comprobante o referencia</dt><dd>{payment.receiptId
+                  ? <button type="button" className="ds-btn ds-btn--secondary" onClick={() => setPreview(payment)}>Ver comprobante</button>
+                  : payment.reference || 'Sin comprobante'}</dd></div>
                 <div><dt>Verificado por</dt><dd>{payment.verifiedBy ? `${payment.verifiedBy} · ${dateTime(payment.verifiedAt)}` : 'Sin verificar'}</dd></div>
                 {onConfirmPayment && CONFIRMABLE_PAYMENT.includes(payment.status) && <div className="od-payment__action"><button type="button" className="ds-btn ds-btn--primary" disabled={busy} onClick={() => onConfirmPayment(order, payment.id, payment.amount)}><Icon name="coins" size={18} />Confirmar pago</button></div>}
               </dl>)}
           <p className="od-hint">Un comprobante o una declaración del cliente no confirma el pago: lo confirma el personal.</p>
+          {preview && <ReceiptDialog payment={preview} auth={auth} onClose={() => setPreview(undefined)} />}
         </section>}
 
         <section className="ds-card od-section" aria-labelledby="od-decision">

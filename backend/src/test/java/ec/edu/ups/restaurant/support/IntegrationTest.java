@@ -4,6 +4,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.UUID;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.reactive.AutoConfigureWebTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -63,12 +66,21 @@ public abstract class IntegrationTest {
   protected static String key() { return UUID.randomUUID().toString(); }
 
   /**
-   * Garantiza horario de 08:00 a 22:00 los días que no tengan uno, para que una hora de retiro como 13:30 sea válida
-   * cualquier día que corran las pruebas. No altera los horarios ya sembrados.
+   * Garantiza horario de 08:00 a 22:00 los días sin uno para las pruebas de retiro, y una ventana adicional que cubre
+   * la hora local actual para probar la recepción conversacional sin depender de cuándo se ejecuta la suite.
    */
   protected void openEveryDay(UUID restaurantId) {
     db.sql("INSERT INTO opening_hours(id,restaurante_id,day_of_week,opens_at,closes_at) SELECT gen_random_uuid(),:r,d,'08:00','22:00' "
         + "FROM generate_series(0,6) d WHERE NOT EXISTS (SELECT 1 FROM opening_hours h WHERE h.restaurante_id=:r AND h.day_of_week=d)")
       .bind("r", restaurantId).fetch().rowsUpdated().block();
+    String timezone = db.sql("SELECT timezone FROM restaurant WHERE id=:r").bind("r", restaurantId)
+        .map((row, meta) -> row.get("timezone", String.class)).one().block();
+    ZonedDateTime now = ZonedDateTime.now(ZoneId.of(timezone));
+    LocalTime start = now.toLocalTime().isBefore(LocalTime.of(0, 1)) ? LocalTime.MIDNIGHT : now.toLocalTime().minusMinutes(1);
+    LocalTime end = now.toLocalTime().isAfter(LocalTime.of(23, 29)) ? LocalTime.of(23, 59, 59, 999_000_000)
+        : now.toLocalTime().plusMinutes(30);
+    db.sql("INSERT INTO opening_hours(id,restaurante_id,day_of_week,opens_at,closes_at) VALUES(:id,:r,:day,:opens,:closes)")
+        .bind("id", UUID.randomUUID()).bind("r", restaurantId).bind("day", now.getDayOfWeek().getValue() % 7)
+        .bind("opens", start).bind("closes", end).fetch().rowsUpdated().block();
   }
 }

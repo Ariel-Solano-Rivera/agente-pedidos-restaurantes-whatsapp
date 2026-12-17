@@ -22,6 +22,7 @@ public class SecurityConfig {
         .pathMatchers("/actuator/health").permitAll()
         .pathMatchers(HttpMethod.GET, "/webhooks/whatsapp").permitAll()
         .pathMatchers(HttpMethod.POST, "/webhooks/whatsapp").permitAll()
+        .pathMatchers(HttpMethod.POST, "/webhooks/kapso").permitAll()
         .pathMatchers(HttpMethod.OPTIONS, "/**").permitAll()
         .pathMatchers("/api/**").authenticated()
         .anyExchange().denyAll())

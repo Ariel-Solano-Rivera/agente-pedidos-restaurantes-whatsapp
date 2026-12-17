@@ -113,7 +113,7 @@ export function MenuPage({ auth, user }: { auth: string; user: User }) {
                 const prices = dish.variants.map(variant => variant.price); const min = prices.length ? Math.min(...prices) : null;
                 const removableCount = dish.removableIngredients.filter(option => option.removable === true).length;
                 return <tr key={dish.id} aria-busy={busy === dish.id} data-inactive={!dish.active}>
-                  <td data-label="Plato"><div className="mn-dish"><span className="mn-thumb"><DishImage dish={dish} auth={auth} /></span><span className="mn-dish__text"><b>{dish.name}</b><span>{dish.description}</span></span></div></td>
+                  <td data-label="Plato"><div className="mn-dish"><span className="mn-thumb"><DishImage dish={dish} auth={auth} /></span><span className="mn-dish__text"><b>{dish.name}</b><span>{dish.description}</span><span>{dish.ingredients ? `Lleva: ${dish.ingredients}` : 'Ingredientes sin registrar'}</span></span></div></td>
                   <td data-label="Categoría">{dish.category}</td>
                   <td data-label="Precio" className="is-num">{min === null ? '—' : <>{prices.length > 1 && <span className="mn-from">desde </span>}{money(min)}</>}{prices.length > 1 && <span className="mn-sub">{prices.length} presentaciones</span>}</td>
                   <td data-label="Opciones"><span className="mn-opts">{dish.extras.length ? `${dish.extras.length} ${dish.extras.length === 1 ? 'extra' : 'extras'}` : 'Sin extras'}{removableCount > 0 && ` · ${removableCount} retirable${removableCount === 1 ? '' : 's'}`}</span></td>

@@ -6,7 +6,7 @@ import { EmptyState, PageHeader, Skeleton } from '../../design/States';
 import { api, User } from '../../shared/api';
 import './home.css';
 
-type Summary = { restaurantName: string; receptionPaused: boolean; pauseReason: string; generatedAt: string; topDish: { name: string; unitsSold: number }; tasks: Array<{ id: string; title: string; scheduledFor: string }>; cash: { collected: number; receivable: number } | null };
+type Summary = { restaurantName: string; botEnabled: boolean; generatedAt: string; topDish: { name: string; unitsSold: number }; tasks: Array<{ id: string; title: string; scheduledFor: string }>; cash: { collected: number; receivable: number } | null };
 type Page = { total: number };
 type Dish = { name: string; active: boolean; available: boolean };
 type Tone = 'pending' | 'accepted' | 'preparing' | 'ready' | 'money' | 'chat' | 'alert';
@@ -97,13 +97,13 @@ export function HomePage({ auth, user, onNavigate }: { auth: string; user: User;
       title={greeting()}
       subtitle={summary ? <><b>{summary.restaurantName}</b> · <span className="home-date">{longDate(summary.generatedAt)}</span></> : <Skeleton width={220} height={16} />}
       aside={<>
-        {summary && <span className="home-reception" data-paused={summary.receptionPaused}><Icon name={summary.receptionPaused ? 'pause' : 'play'} size={16} />{summary.receptionPaused ? 'Recepción pausada' : 'Recepción activa'}</span>}
+        {summary && <span className="home-reception" data-paused={!summary.botEnabled}><Icon name={summary.botEnabled ? 'chat' : 'user'} size={16} />{summary.botEnabled ? 'Dinia activa' : 'Atención manual'}</span>}
         <button type="button" className="ds-btn ds-btn--ghost" onClick={() => void load()} disabled={loading} aria-label="Actualizar el resumen">
           <Icon name="refresh" className={loading ? 'home-spin' : undefined} />{updatedAt ? `Actualizado ${time(updatedAt)}` : 'Actualizando…'}
         </button>
       </>} />
 
-    {summary?.receptionPaused && <div className="home-callout" role="status"><Icon name="pause" /><div><b>No se están recibiendo pedidos nuevos.</b><span>{summary.pauseReason || 'La recepción está pausada temporalmente.'}</span></div></div>}
+    {summary && !summary.botEnabled && <div className="home-callout" role="status"><Icon name="user" /><div><b>La atención automática está desactivada.</b><span>Los mensajes entrantes esperan respuesta del equipo en CRM.</span></div></div>}
     {error && summary && <p className="home-stale" role="alert"><Icon name="alert" size={16} />No se pudo actualizar: {error}. Se muestran los últimos datos.</p>}
 
     <h2 className="ds-eyebrow home-section-label">Ahora mismo</h2>

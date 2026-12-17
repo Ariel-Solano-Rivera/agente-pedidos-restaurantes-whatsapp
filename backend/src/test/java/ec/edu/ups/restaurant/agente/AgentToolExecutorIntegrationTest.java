@@ -9,6 +9,8 @@ import ec.edu.ups.restaurant.support.IntegrationTest;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -330,7 +332,7 @@ class AgentToolExecutorIntegrationTest extends IntegrationTest {
     assertThat(call(context, "ver_plato", "{\"plato\":\"pizza\"}").result().codigo()).isEqualTo("PLATO_NO_ENCONTRADO");
 
     ToolExecution state = call(context, "estado_operativo", "{}");
-    assertThat(state.result().datos()).containsEntry("recepcion", "ACTIVA").containsEntry("entrega_disponible", true)
+    assertThat(state.result().datos()).containsEntry("entrega_disponible", true)
         .containsEntry("tarifa_entrega", "2.00");
     assertThat(units(call(context, "ver_carrito", "{}"))).isEmpty();
   }
@@ -355,11 +357,33 @@ class AgentToolExecutorIntegrationTest extends IntegrationTest {
 
   @Test
   void anotherRestaurantCannotOrderFromMarAzul() {
+    openEveryDay(SIERRA_VERDE);
     ToolContext context = context(OTHER_ADMIN, SIERRA_VERDE, "Un encebollado");
     ToolExecution execution = call(context, "agregar_unidades", """
         {"items":[{"plato":"Encebollado clásico","variante":null,"cantidad":1,"extras":[],"sin":[]}]}""");
     assertThat(execution.result().codigo()).isEqualTo("PLATO_NO_ENCONTRADO");
     assertThat(execution.result().errores().getFirst().candidatos()).contains("Sopa serrana").doesNotContain("Encebollado clásico", "Limonada");
+  }
+
+  @Test
+  void closedTodayBlocksOrderChangesButStillAllowsMenuAndScheduleQuestions() {
+    int today = ZonedDateTime.now(ZoneId.of("America/Guayaquil")).getDayOfWeek().getValue() % 7;
+    UUID closed = UUID.randomUUID();
+    db.sql("INSERT INTO opening_hours(id,restaurante_id,day_of_week,closed) VALUES(:id,:r,:day,true)")
+        .bind("id", closed).bind("r", MAR_AZUL).bind("day", today).fetch().rowsUpdated().block();
+    try {
+      ToolContext context = context(ADMIN, MAR_AZUL, "Quiero un encebollado");
+      ToolExecution blocked = call(context, "agregar_unidades", """
+          {"items":[{"plato":"Encebollado clásico","variante":null,"cantidad":1,"extras":[],"sin":[]}]}""");
+      assertThat(blocked.result().codigo()).isEqualTo("FUERA_DE_HORARIO");
+      assertThat(blocked.result().datos()).containsEntry("pedidos_disponibles_ahora", false);
+      assertThat(units(call(context, "ver_carrito", "{}"))).isEmpty();
+      assertThat(call(context, "ver_plato", "{\"plato\":\"encebollado\"}").result().codigo()).isEqualTo("OK");
+      assertThat(call(context, "estado_operativo", "{}").result().datos())
+          .containsEntry("pedidos_disponibles_ahora", false);
+    } finally {
+      db.sql("DELETE FROM opening_hours WHERE id=:id").bind("id", closed).fetch().rowsUpdated().block();
+    }
   }
 
   private ToolContext context(String admin, UUID restaurant, String text) {
@@ -368,6 +392,28 @@ class AgentToolExecutorIntegrationTest extends IntegrationTest {
     assertThat(conversation).isNotNull();
     UUID message = message(conversation.id(), "CUSTOMER", text);
     return new ToolContext(restaurant, conversation.id(), message, UUID.randomUUID(), text);
+  }
+
+  @Test
+  void dishToolUsesRegisteredIngredientsAndSignalsWhenTheyAreMissing() {
+    String original = db.sql("SELECT informational_ingredients FROM dish WHERE id=:id AND restaurante_id=:r")
+      .bind("id", UUID.fromString(ENCEBOLLADO)).bind("r", MAR_AZUL)
+      .map((row, meta) -> row.get("informational_ingredients", String.class)).one().block();
+    ToolContext context = context(ADMIN, MAR_AZUL, "¿Qué lleva el encebollado?");
+    try {
+      db.sql("UPDATE dish SET informational_ingredients='Pescado, cilantro y limón' WHERE id=:id AND restaurante_id=:r")
+        .bind("id", UUID.fromString(ENCEBOLLADO)).bind("r", MAR_AZUL).fetch().rowsUpdated().block();
+      Map<String, Object> known = map(call(context, "ver_plato", "{\"plato\":\"encebollado\"}").result().datos().get("plato"));
+      assertThat(known).containsEntry("ingredientes", "Pescado, cilantro y limón").containsEntry("ingredientes_registrados", true);
+      db.sql("UPDATE dish SET informational_ingredients='' WHERE id=:id AND restaurante_id=:r")
+        .bind("id", UUID.fromString(ENCEBOLLADO)).bind("r", MAR_AZUL).fetch().rowsUpdated().block();
+      Map<String, Object> missing = map(call(context, "ver_plato", "{\"plato\":\"encebollado\"}").result().datos().get("plato"));
+      assertThat(missing).containsEntry("ingredientes_registrados", false);
+    } finally {
+      db.sql("UPDATE dish SET informational_ingredients=:ingredients WHERE id=:id AND restaurante_id=:r")
+        .bind("ingredients", original == null ? "" : original).bind("id", UUID.fromString(ENCEBOLLADO)).bind("r", MAR_AZUL)
+        .fetch().rowsUpdated().block();
+    }
   }
 
   private ToolContext next(ToolContext previous, String text) {

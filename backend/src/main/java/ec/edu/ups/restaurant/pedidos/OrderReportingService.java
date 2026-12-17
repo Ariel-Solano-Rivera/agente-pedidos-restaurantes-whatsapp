@@ -16,7 +16,7 @@ public class OrderReportingService {
   public OrderReportingService(DatabaseClient db) { this.db = db; }
 
   public record MostSoldDish(String name, int unitsSold) {}
-  public record CustomerOrder(UUID id, String publicCode, String status, BigDecimal total, OffsetDateTime createdAt) {}
+  public record CustomerOrder(UUID id, String publicCode, String status, String fulfillmentMode, BigDecimal total, OffsetDateTime createdAt) {}
   public record CustomerHistory(long orders, long completed, BigDecimal completedAmount, List<CustomerOrder> recent) {}
 
   public Mono<MostSoldDish> mostSoldDish(UUID restaurantId) {
@@ -26,9 +26,9 @@ public class OrderReportingService {
 
   /** Pedidos de un cliente del mismo restaurante: totales y los 10 más recientes. */
   public Mono<CustomerHistory> customerHistory(UUID restaurantId, UUID customerId) {
-    Mono<List<CustomerOrder>> recent = db.sql("SELECT id,status,total,created_at FROM customer_order WHERE restaurante_id=:r AND customer_id=:c ORDER BY created_at DESC LIMIT 10")
+    Mono<List<CustomerOrder>> recent = db.sql("SELECT id,status,fulfillment_mode,total,created_at FROM customer_order WHERE restaurante_id=:r AND customer_id=:c ORDER BY created_at DESC LIMIT 10")
       .bind("r", restaurantId).bind("c", customerId)
-      .map((row, metadata) -> new CustomerOrder(row.get("id", UUID.class), OrderController.code(row.get("id", UUID.class)), row.get("status", String.class),
+      .map((row, metadata) -> new CustomerOrder(row.get("id", UUID.class), OrderController.code(row.get("id", UUID.class)), row.get("status", String.class), row.get("fulfillment_mode", String.class),
         row.get("total", BigDecimal.class), row.get("created_at", OffsetDateTime.class))).all().collectList();
     Mono<Counts> counts = db.sql("SELECT count(*) orders, count(*) FILTER (WHERE status='COMPLETED') completed, COALESCE(SUM(total) FILTER (WHERE status='COMPLETED'),0) amount "
         + "FROM customer_order WHERE restaurante_id=:r AND customer_id=:c").bind("r", restaurantId).bind("c", customerId)

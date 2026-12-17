@@ -80,6 +80,7 @@ body { margin: 0; min-width: 320px; font-family: var(--font-text); color: var(--
 .ds-badge[data-status="ACCEPTED"] { --fg: var(--st-accepted-fg); --bg-badge: var(--st-accepted-bg); --line: var(--st-accepted-line); }
 .ds-badge[data-status="PREPARING"] { --fg: var(--st-preparing-fg); --bg-badge: var(--st-preparing-bg); --line: var(--st-preparing-line); }
 .ds-badge[data-status="READY"] { --fg: var(--st-ready-fg); --bg-badge: var(--st-ready-bg); --line: var(--st-ready-line); }
+.ds-badge[data-status="DISPATCHED"] { --fg: var(--st-dispatched-fg); --bg-badge: var(--st-dispatched-bg); --line: var(--st-dispatched-line); }
 .ds-badge[data-status="COMPLETED"] { --fg: var(--st-completed-fg); --bg-badge: var(--st-completed-bg); --line: var(--st-completed-line); }
 .ds-badge[data-status="REJECTED"] { --fg: var(--st-rejected-fg); --bg-badge: var(--st-rejected-bg); --line: var(--st-rejected-line); }
 .ds-badge[data-status="CANCELLED"] { --fg: var(--st-cancelled-fg); --bg-badge: var(--st-cancelled-bg); --line: var(--st-cancelled-line); }

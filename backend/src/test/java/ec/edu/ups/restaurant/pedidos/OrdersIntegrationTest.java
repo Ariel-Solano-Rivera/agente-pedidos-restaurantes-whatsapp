@@ -74,6 +74,23 @@ class OrdersIntegrationTest extends IntegrationTest {
   }
 
   @Test
+  void deliveryIsDispatchedBeforeItCanBeFinalized() {
+    UUID id = order(3);
+    assertThat(get(CAJA, "/api/v1/orders/" + id).get("fulfillmentType")).isEqualTo("DELIVERY");
+    transition(COCINA, id, key(), Map.of("targetStatus", "READY")).expectStatus().isOk();
+    assertThat(list(get(CAJA, "/api/v1/orders/" + id), "allowedTransitions"))
+      .extracting(item -> item.get("targetStatus")).containsExactly("DISPATCHED", "PREPARING");
+    transition(CAJA, id, key(), Map.of("targetStatus", "COMPLETED")).expectStatus().isEqualTo(409);
+    transition(CAJA, id, key(), Map.of("targetStatus", "DISPATCHED")).expectStatus().isOk()
+      .expectBody().jsonPath("$.status").isEqualTo("DISPATCHED");
+    assertThat(list(get(CAJA, "/api/v1/orders/" + id), "allowedTransitions"))
+      .extracting(item -> item.get("targetStatus")).containsExactly("COMPLETED");
+    transition(CAJA, id, key(), Map.of("targetStatus", "COMPLETED")).expectStatus().isOk();
+    assertThat(list(get(CAJA, "/api/v1/orders/" + id), "history"))
+      .extracting(item -> item.get("newStatus")).contains("DISPATCHED", "COMPLETED");
+  }
+
+  @Test
   void cashierGoesBackOnlyWithAReason() {
     UUID id = order(4);
     transition(CAJA, id, key(), Map.of("targetStatus", "PREPARING")).expectStatus().isBadRequest().expectBody().jsonPath("$.code").isEqualTo("REASON_REQUIRED");

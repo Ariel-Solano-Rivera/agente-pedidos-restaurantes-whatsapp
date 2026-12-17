@@ -32,6 +32,13 @@ app:
     restaurant-id: ${WHATSAPP_RESTAURANT_ID:}
     graph-api-version: ${META_GRAPH_API_VERSION:v23.0}
     graph-base-url: ${META_GRAPH_BASE_URL:https://graph.facebook.com}
+  kapso:
+    api-key: ${KAPSO_API_KEY:}
+    webhook-secret: ${KAPSO_WEBHOOK_SECRET:}
+    phone-number-id: ${KAPSO_PHONE_NUMBER_ID:}
+    restaurant-id: ${KAPSO_RESTAURANT_ID:}
+    api-version: ${KAPSO_API_VERSION:v24.0}
+    base-url: ${KAPSO_BASE_URL:https://api.kapso.ai/meta/whatsapp}
   llm:
     provider: ${LLM_PROVIDER:openai}
     max-output-tokens: ${LLM_MAX_OUTPUT_TOKENS:1200}

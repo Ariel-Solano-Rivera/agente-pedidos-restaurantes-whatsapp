@@ -1,16 +1,24 @@
-import { CSSProperties, FormEvent, ReactNode, useEffect, useRef, useState } from 'react';
+import { CSSProperties, FormEvent, ReactNode, Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Icon, IconName } from '../../design/Icon';
 import { PageHeader, Skeleton } from '../../design/States';
-import { api } from '../../shared/api';
+import { api, useLoad } from '../../shared/api';
 import { Branding, ContrastCheck } from '../../shared/branding';
 import { ThemePreference, useTheme } from '../../shared/theme';
+import '../../design/forms.css';
+import { editAddress, locationDraft, requestStreet, resolveStreet, selectPoint } from './businessLocation';
 import './settings.css';
+
+const DeliveryOriginMap = lazy(() => import('./DeliveryOriginMap').then(module => ({ default: module.DeliveryOriginMap })));
 
 const HEX = /^#[0-9A-Fa-f]{6}$/;
 const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
-type Tab = 'business' | 'brand' | 'appearance';
+type Tab = 'business' | 'brand' | 'transfer' | 'appearance';
 type Notice = { tone: 'ok' | 'error'; text: string };
 type BusinessProfile = { name: string; address: string | null; contact: string | null; deliveryLatitude: number | null; deliveryLongitude: number | null };
+type TransferDraft = { bankId: string; accountType: 'AHORROS' | 'CORRIENTE'; accountNumber: string; holderName: string; holderDocument: string; contactEmail: string };
+type TransferAccount = TransferDraft & { id: string; bankName: string };
+type CatalogBank = { id: string; name: string; active: boolean };
+const emptyTransfer: TransferDraft = { bankId: '', accountType: 'AHORROS', accountNumber: '', holderName: '', holderDocument: '', contactEmail: '' };
 
 /** Fila de ajustes: título y explicación a la izquierda, control a la derecha (referencia marca-01). */
 function Row({ title, hint, children, id }: { title: string; hint: string; children: ReactNode; id?: string }) {
@@ -53,25 +61,43 @@ function Preview({ primary, secondary, logoUrl, fallback }: { primary: string; s
 }
 
 function BusinessTab({ auth, say }: { auth: string; say: (notice: Notice) => void }) {
-  const [saved, setSaved] = useState<BusinessProfile>(); const [name, setName] = useState(''); const [address, setAddress] = useState(''); const [contact, setContact] = useState(''); const [latitude, setLatitude] = useState(''); const [longitude, setLongitude] = useState(''); const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState<BusinessProfile>();
+  const [name, setName] = useState('');
+  const [contact, setContact] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [mapVersion, setMapVersion] = useState(0);
+  const [location, setLocation] = useState(() => locationDraft({ address: null, deliveryLatitude: null, deliveryLongitude: null }));
+  const { latitude, longitude, address, pending } = location;
+
+  function restore(profile: BusinessProfile) {
+    setName(profile.name);
+    setContact(profile.contact ?? '');
+    setLocation(locationDraft(profile));
+  }
+
+  useEffect(() => {
+    if (pending) return requestStreet(auth, pending, street => setLocation(current => resolveStreet(current, pending, street)));
+  }, [auth, pending]);
   useEffect(() => {
     let active = true;
     void api<BusinessProfile>('/admin/business-profile', auth).then(profile => {
       if (!active) return;
-      setSaved(profile); setName(profile.name); setAddress(profile.address ?? ''); setContact(profile.contact ?? ''); setLatitude(profile.deliveryLatitude == null ? '' : String(profile.deliveryLatitude)); setLongitude(profile.deliveryLongitude == null ? '' : String(profile.deliveryLongitude));
+      setSaved(profile); restore(profile);
     }).catch(caught => { if (active) say({ tone: 'error', text: caught instanceof Error ? caught.message : 'No se pudo cargar la información del negocio.' }); });
     return () => { active = false; };
   }, [auth, say]);
   if (!saved) return <div className="st-loading"><Skeleton height={64} radius="var(--radius-md)" /><Skeleton height={64} radius="var(--radius-md)" /><Skeleton height={64} radius="var(--radius-md)" /></div>;
 
-  const dirty = name !== saved.name || address !== (saved.address ?? '') || contact !== (saved.contact ?? '') || latitude !== (saved.deliveryLatitude == null ? '' : String(saved.deliveryLatitude)) || longitude !== (saved.deliveryLongitude == null ? '' : String(saved.deliveryLongitude));
+  const dirty = name !== saved.name || address !== (saved.address ?? '') || contact !== (saved.contact ?? '')
+    || (latitude === '' ? null : Number(latitude)) !== saved.deliveryLatitude
+    || (longitude === '' ? null : Number(longitude)) !== saved.deliveryLongitude;
   const valid = Boolean(name.trim()) && ((latitude === '' && longitude === '') || (latitude !== '' && longitude !== '' && Number(latitude) >= -90 && Number(latitude) <= 90 && Number(longitude) >= -180 && Number(longitude) <= 180));
   async function save(event: FormEvent) {
-    event.preventDefault(); if (!valid) return;
+    event.preventDefault(); if (!valid || pending || saving || !dirty) return;
     setSaving(true);
     try {
-      const updated = await api<BusinessProfile>('/admin/business-profile', auth, { method: 'PUT', body: JSON.stringify({ name, address, contact, deliveryLatitude: latitude === '' ? null : Number(latitude), deliveryLongitude: longitude === '' ? null : Number(longitude) }) });
-      setSaved(updated); setName(updated.name); setAddress(updated.address ?? ''); setContact(updated.contact ?? ''); setLatitude(updated.deliveryLatitude == null ? '' : String(updated.deliveryLatitude)); setLongitude(updated.deliveryLongitude == null ? '' : String(updated.deliveryLongitude)); say({ tone: 'ok', text: 'Información del negocio guardada.' });
+      const updated = await api<BusinessProfile>('/admin/business-profile', auth, { method: 'PUT', body: JSON.stringify({ name, address, contact, deliveryLatitude: latitude === '' ? null : Number(latitude), deliveryLongitude: longitude === '' ? null : Number(longitude), clearDeliveryOrigin: latitude === '' && saved?.deliveryLatitude != null }) });
+      setSaved(updated); restore(updated); say({ tone: 'ok', text: 'Información del negocio guardada.' });
     } catch (caught) { say({ tone: 'error', text: caught instanceof Error ? caught.message : 'No se pudo guardar la información del negocio.' }); }
     finally { setSaving(false); }
   }
@@ -81,16 +107,40 @@ function BusinessTab({ auth, say }: { auth: string; say: (notice: Notice) => voi
       <label className="ds-field" htmlFor="business-name"><span className="ds-sr-only">Nombre del negocio</span><input id="business-name" className="ds-input" value={name} maxLength={120} autoComplete="organization" disabled={saving} aria-invalid={!valid} onChange={event => setName(event.target.value)} /></label>
       {!valid && <p className="ds-field__error"><Icon name="alert" size={16} />Escribe el nombre del negocio.</p>}
     </Row>
-    <Row title="Ubicación o dirección" hint="Indica la dirección del local para que el equipo la tenga disponible.">
-      <label className="ds-field" htmlFor="business-address"><span className="ds-sr-only">Ubicación o dirección</span><input id="business-address" className="ds-input" value={address} maxLength={300} autoComplete="street-address" disabled={saving} onChange={event => setAddress(event.target.value)} /></label>
-    </Row>
     <Row title="Contacto" hint="Teléfono, WhatsApp o correo principal del negocio.">
       <label className="ds-field" htmlFor="business-contact"><span className="ds-sr-only">Contacto</span><input id="business-contact" className="ds-input" value={contact} maxLength={120} autoComplete="tel" disabled={saving} onChange={event => setContact(event.target.value)} /></label>
     </Row>
-    <Row title="Punto de salida para entregas" hint="Coordenadas del local. La tarifa se calcula por distancia aproximada en línea recta; el ejemplo ficticio parte del centro de Cuenca.">
-      <div className="form-grid"><label>Latitud<input className="ds-input" type="number" step="0.000001" min="-90" max="90" value={latitude} onChange={event => setLatitude(event.target.value)} /></label><label>Longitud<input className="ds-input" type="number" step="0.000001" min="-180" max="180" value={longitude} onChange={event => setLongitude(event.target.value)} /></label></div>
-    </Row>
-    <div className="st-actions"><button type="button" className="ds-btn ds-btn--secondary" disabled={!dirty || saving} onClick={() => { setName(saved.name); setAddress(saved.address ?? ''); setContact(saved.contact ?? ''); setLatitude(saved.deliveryLatitude == null ? '' : String(saved.deliveryLatitude)); setLongitude(saved.deliveryLongitude == null ? '' : String(saved.deliveryLongitude)); }}>Descartar cambios</button><button type="submit" className="ds-btn ds-btn--primary" disabled={!dirty || !valid || saving}>{saving ? 'Guardando…' : 'Guardar información'}</button></div>
+    <div className="st-row" role="group" aria-labelledby="st-location">
+      <div className="st-row__label st-location">
+        <h3 id="st-location">Ubicación</h3>
+        <p id="st-map-instructions">Marca el local en el mapa o arrastra el marcador. Puedes corregir la dirección que Dinia dará a los clientes para retirar sus pedidos.</p>
+        <label className="ds-field" htmlFor="business-address">Dirección del local
+          <input id="business-address" className="ds-input" value={address} maxLength={300}
+            placeholder="Calle, número y ciudad" autoComplete="street-address" disabled={saving}
+            aria-describedby="st-address-status" onChange={event => setLocation(editAddress(location, event.target.value))} />
+        </label>
+        <div id="st-address-status" role="status">
+          {pending ? 'Buscando la calle…' : location.suggestion ? <>Dirección sugerida<br /><strong>{location.suggestion}</strong></> : location.notice}
+        </div>
+        {location.suggestion ? <button type="button" className="ds-btn ds-btn--secondary" disabled={saving}
+          onClick={() => setLocation(editAddress(location, location.suggestion ?? address))}>Usar dirección sugerida</button>
+          : latitude && !pending && <button type="button" className="ds-btn ds-btn--secondary" disabled={saving}
+            onClick={() => setLocation(selectPoint(location, latitude, longitude))}>Buscar dirección del punto</button>}
+        <p>Al elegir un punto se consulta su dirección en <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>. Usa «Ubicación actual» solo si estás en el local.</p>
+      </div>
+      <div className="st-row__control">
+        <Suspense fallback={<Skeleton height={320} radius="var(--radius-lg)" />}>
+          <DeliveryOriginMap key={mapVersion} latitude={latitude} longitude={longitude} disabled={saving}
+            onChange={(lat, lon) => setLocation(current => selectPoint(current, lat, lon))}
+            onClear={() => setLocation(current => selectPoint(current, '', ''))} />
+        </Suspense>
+      </div>
+    </div>
+    <div className="st-actions">
+      <button type="button" className="ds-btn ds-btn--secondary" disabled={(!dirty && !pending) || saving}
+        onClick={() => { restore(saved); setMapVersion(version => version + 1); }}>Descartar cambios</button>
+      <button type="submit" className="ds-btn ds-btn--primary" disabled={!dirty || !valid || saving || !!pending}>{saving ? 'Guardando…' : 'Guardar información'}</button>
+    </div>
   </form>;
 }
 
@@ -167,6 +217,81 @@ function BrandTab({ auth, branding, logoUrl, onChanged, say }: { auth: string; b
   </>;
 }
 
+function TransferTab({ auth, say }: { auth: string; say: (notice: Notice) => void }) {
+  const accounts = useLoad<TransferAccount[]>('/admin/transfer-accounts', auth);
+  const banks = useLoad<CatalogBank[]>('/menu/catalog/banks', auth);
+  const [editing, setEditing] = useState<TransferAccount | 'new'>();
+  const [removing, setRemoving] = useState<TransferAccount>();
+  const [form, setForm] = useState<TransferDraft>(emptyTransfer);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const formDialog = useRef<HTMLDialogElement>(null);
+  const removeDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (editing) { if (!formDialog.current?.open) formDialog.current?.showModal(); }
+    else formDialog.current?.close();
+  }, [editing]);
+  useEffect(() => {
+    if (removing) { if (!removeDialog.current?.open) removeDialog.current?.showModal(); }
+    else removeDialog.current?.close();
+  }, [removing]);
+  const valid = Boolean(banks.data?.some(bank => bank.id === form.bankId && bank.active) && form.holderName.trim() && /^[0-9 -]{4,60}$/.test(form.accountNumber.trim())
+    && (!form.contactEmail.trim() || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.contactEmail.trim())));
+  function change(field: keyof TransferDraft, value: string) { setForm(current => ({ ...current, [field]: value })); }
+  function openNew() { setForm(emptyTransfer); setError(''); setEditing('new'); }
+  function openEdit(account: TransferAccount) {
+    const { bankId, accountType, accountNumber, holderName, holderDocument, contactEmail } = account;
+    setForm({ bankId, accountType, accountNumber, holderName, holderDocument: holderDocument ?? '', contactEmail: contactEmail ?? '' });
+    setError(''); setEditing(account);
+  }
+  function closeForm() { if (!saving) { setEditing(undefined); setError(''); } }
+  async function save(event: FormEvent) {
+    event.preventDefault(); if (!valid) return;
+    setSaving(true);
+    try {
+      const creating = editing === 'new';
+      await api<TransferAccount>(creating ? '/admin/transfer-accounts' : `/admin/transfer-accounts/${(editing as TransferAccount).id}`, auth,
+        { method: creating ? 'POST' : 'PUT', body: JSON.stringify(form) });
+      await accounts.reload(); setEditing(undefined); setError('');
+      say({ tone: 'ok', text: creating ? 'Cuenta agregada.' : 'Cuenta actualizada.' });
+    } catch (caught) { setError(caught instanceof Error ? caught.message : 'No se pudo guardar la cuenta.'); }
+    finally { setSaving(false); }
+  }
+  async function remove() {
+    if (!removing) return;
+    setSaving(true); setError('');
+    try {
+      await api(`/admin/transfer-accounts/${removing.id}`, auth, { method: 'DELETE' });
+      await accounts.reload(); setRemoving(undefined);
+      say({ tone: 'ok', text: 'Cuenta eliminada.' });
+    } catch (caught) { setError(caught instanceof Error ? caught.message : 'No se pudo eliminar la cuenta.'); }
+    finally { setSaving(false); }
+  }
+  return <section className="st-section" aria-labelledby="st-transfer">
+    <div className="st-transfer-head"><div><h2 id="st-transfer">Cuentas para transferencias</h2><p className="st-hint">Al aceptar un pedido por transferencia, Dinia enviará estas cuentas y solicitará el comprobante en el mismo mensaje. Los pedidos anteriores conservan los datos que recibieron.</p></div><button type="button" className="ds-btn ds-btn--primary" onClick={openNew}><Icon name="plus" />Agregar cuenta</button></div>
+    {accounts.error ? <div className="st-transfer-empty" role="alert"><p>{accounts.error}</p><button type="button" className="ds-btn ds-btn--secondary" onClick={() => void accounts.reload()}>Reintentar</button></div>
+      : !accounts.data ? <Skeleton height={84} radius="var(--radius-md)" />
+        : accounts.data.length === 0 ? <p className="st-transfer-empty">Todavía no hay cuentas. Agrega una para poder recibir transferencias en pedidos a domicilio.</p>
+          : <ul className="st-transfer-list">{accounts.data.map(account => <li key={account.id} className="st-transfer-item"><div className="st-transfer-info"><div className="st-transfer-title"><strong>{account.bankName}</strong></div><span>{account.accountType === 'AHORROS' ? 'Ahorros' : 'Corriente'} · {account.accountNumber}</span><small>{account.holderName}</small></div><div className="st-transfer-controls"><button type="button" className="ds-btn ds-btn--secondary" disabled={saving} onClick={() => openEdit(account)}><Icon name="edit" size={16} />Editar</button><button type="button" className="ds-btn ds-btn--ghost st-transfer-delete" disabled={saving} onClick={() => { setError(''); setRemoving(account); }}><Icon name="trash" size={16} />Eliminar</button></div></li>)}</ul>}
+    <dialog ref={formDialog} className="ds-modal ds-form-dialog st-transfer-dialog" aria-labelledby="st-transfer-dialog-title" onCancel={event => { event.preventDefault(); closeForm(); }}>
+      {editing && <><div className="dialog-header"><h2 id="st-transfer-dialog-title">{editing === 'new' ? 'Agregar cuenta' : 'Editar cuenta'}</h2><button type="button" className="ds-btn ds-btn--ghost" disabled={saving} onClick={closeForm}>Cerrar</button></div><form className="menu-form" onSubmit={event => void save(event)}>
+        <div className="form-grid"><label>Banco<select required autoFocus value={form.bankId} disabled={saving || !banks.data} onChange={event => change('bankId', event.target.value)}><option value="">Selecciona un banco</option>{banks.data?.filter(bank => bank.active || bank.id === form.bankId).map(bank => <option key={bank.id} value={bank.id} disabled={!bank.active}>{bank.name}{bank.active ? '' : ' (inactivo)'}</option>)}</select></label><label>Tipo de cuenta<select value={form.accountType} disabled={saving} onChange={event => change('accountType', event.target.value)}><option value="AHORROS">Ahorros</option><option value="CORRIENTE">Corriente</option></select></label></div>
+        {!banks.data?.some(bank => bank.active) && <p className="st-hint">Agrega un banco activo en <a href="/catalogo">Catálogo → Bancos</a> antes de registrar la cuenta.</p>}
+        {banks.error && <p className="error" role="alert">{banks.error}</p>}
+        <label>Número de cuenta<input required inputMode="numeric" maxLength={60} pattern="[0-9 -]{4,60}" value={form.accountNumber} disabled={saving} onChange={event => change('accountNumber', event.target.value)} /><span>Solo números, espacios o guiones.</span></label>
+        <label>Titular<input required maxLength={120} value={form.holderName} disabled={saving} onChange={event => change('holderName', event.target.value)} /></label>
+        <div className="form-grid"><label>Identificación (opcional)<input maxLength={40} value={form.holderDocument} disabled={saving} onChange={event => change('holderDocument', event.target.value)} /></label><label>Correo (opcional)<input type="email" maxLength={120} value={form.contactEmail} disabled={saving} onChange={event => change('contactEmail', event.target.value)} /></label></div>
+        <p className="st-hint">Ingresa solo los datos necesarios para recibir la transferencia; nunca claves bancarias.</p>
+        {error && <p className="error" role="alert">{error}</p>}
+        <button type="submit" className="ds-btn ds-btn--primary" disabled={saving || !valid}>{saving ? 'Guardando…' : editing === 'new' ? 'Agregar cuenta' : 'Guardar cambios'}</button>
+      </form></>}
+    </dialog>
+    <dialog ref={removeDialog} className="ds-modal" aria-labelledby="st-transfer-delete-title" onCancel={event => { event.preventDefault(); if (!saving) setRemoving(undefined); }}>
+      {removing && <><div className="ds-modal__body"><h2 id="st-transfer-delete-title">¿Eliminar esta cuenta?</h2><p className="ds-muted">{removing.bankName} · {removing.accountNumber}. Los pedidos anteriores conservarán los datos con los que se solicitaron. {(accounts.data?.length ?? 0) === 1 && 'Sin cuentas no podrán confirmarse nuevos pedidos a domicilio.'}</p>{error && <p className="error" role="alert">{error}</p>}</div><div className="ds-modal__actions"><button type="button" className="ds-btn ds-btn--secondary" disabled={saving} onClick={() => setRemoving(undefined)}>Volver</button><button type="button" className="ds-btn ds-btn--danger" disabled={saving} onClick={() => void remove()}>{saving ? 'Eliminando…' : 'Eliminar cuenta'}</button></div></>}
+    </dialog>
+  </section>;
+}
+
 const THEMES: Array<{ id: ThemePreference; title: string; text: string; icon: IconName }> = [
   { id: 'light', title: 'Claro', text: 'Fondo claro, ideal para caja y oficina.', icon: 'sun' },
   { id: 'dark', title: 'Oscuro', text: 'Menos brillo; por defecto en Cocina.', icon: 'moon' },
@@ -196,11 +321,12 @@ export function SettingsPage({ auth, branding, logoUrl, onBrandingChanged }: { a
     <div className="ds-tabs st-tabs" role="tablist" aria-label="Secciones de configuración">
       <button type="button" role="tab" id="st-tab-business" aria-controls="st-panel" className="ds-tab" aria-selected={tab === 'business'} onClick={() => setTab('business')}>Información del negocio</button>
       <button type="button" role="tab" id="st-tab-brand" aria-controls="st-panel" className="ds-tab" aria-selected={tab === 'brand'} onClick={() => setTab('brand')}>Marca</button>
+      <button type="button" role="tab" id="st-tab-transfer" aria-controls="st-panel" className="ds-tab" aria-selected={tab === 'transfer'} onClick={() => setTab('transfer')}>Transferencias</button>
       <button type="button" role="tab" id="st-tab-appearance" aria-controls="st-panel" className="ds-tab" aria-selected={tab === 'appearance'} onClick={() => setTab('appearance')}>Apariencia</button>
     </div>
     {notice && <p className="orders-notice st-notice" data-tone={notice.tone} role={notice.tone === 'error' ? 'alert' : 'status'}><Icon name={notice.tone === 'ok' ? 'checkCircle' : 'alert'} size={18} />{notice.text}</p>}
     <div id="st-panel" role="tabpanel" aria-labelledby={`st-tab-${tab}`} className="ds-card st-panel">
-      {tab === 'business' ? <BusinessTab auth={auth} say={setNotice} /> : tab === 'brand' ? <BrandTab auth={auth} branding={branding} logoUrl={logoUrl} onChanged={onBrandingChanged} say={setNotice} /> : <AppearanceTab />}
+      {tab === 'business' ? <BusinessTab auth={auth} say={setNotice} /> : tab === 'brand' ? <BrandTab auth={auth} branding={branding} logoUrl={logoUrl} onChanged={onBrandingChanged} say={setNotice} /> : tab === 'transfer' ? <TransferTab auth={auth} say={setNotice} /> : <AppearanceTab />}
     </div>
   </section>;
 }

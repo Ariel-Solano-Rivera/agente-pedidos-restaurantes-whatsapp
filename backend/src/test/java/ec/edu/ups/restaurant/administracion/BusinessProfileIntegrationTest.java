@@ -9,6 +9,17 @@ import org.junit.jupiter.api.Test;
 /** Perfil propio: permisos ADMIN, aislamiento, validaciones y auditoría. */
 class BusinessProfileIntegrationTest extends IntegrationTest {
   @Test
+  void addressSuggestionsRequireAdminAndAValidPoint() {
+    String path = "/api/v1/admin/business-profile/address-suggestion";
+    as(CAJA).post().uri(path).bodyValue(Map.of("latitude", 0, "longitude", 0))
+      .exchange().expectStatus().isForbidden();
+    as(ADMIN).post().uri(path).bodyValue(Map.of("longitude", 0))
+      .exchange().expectStatus().isBadRequest().expectBody().jsonPath("$.code").isEqualTo("DELIVERY_ORIGIN_INVALID");
+    as(ADMIN).post().uri(path).bodyValue(Map.of("latitude", 0, "longitude", -181))
+      .exchange().expectStatus().isBadRequest().expectBody().jsonPath("$.code").isEqualTo("DELIVERY_ORIGIN_INVALID");
+  }
+
+  @Test
   void adminUpdatesOnlyItsBusinessProfileAndTheChangeIsAudited() {
     as(CAJA).get().uri("/api/v1/admin/business-profile").exchange().expectStatus().isForbidden();
     as(ADMIN).get().uri("/api/v1/admin/business-profile").exchange().expectStatus().isOk().expectBody()
@@ -30,5 +41,13 @@ class BusinessProfileIntegrationTest extends IntegrationTest {
 
     Long audits = db.sql("SELECT count(*) c FROM audit_log WHERE action='RESTAURANT_PROFILE_UPDATE'").map((row, metadata) -> row.get("c", Long.class)).one().block();
     assertThat(audits).isEqualTo(1L);
+
+    var profile = Map.of("name", "Mar Azul", "address", "Av. del Restaurante 123, Cuenca");
+    as(ADMIN).put().uri("/api/v1/admin/business-profile").bodyValue(profile)
+      .exchange().expectStatus().isOk().expectBody().jsonPath("$.deliveryLongitude").isEqualTo(-79.0045);
+    as(ADMIN).put().uri("/api/v1/admin/business-profile").bodyValue(Map.of(
+      "name", "Mar Azul", "address", profile.get("address"), "clearDeliveryOrigin", true))
+      .exchange().expectStatus().isOk().expectBody().jsonPath("$.deliveryLatitude").isEmpty()
+      .jsonPath("$.deliveryLongitude").isEmpty().jsonPath("$.address").isEqualTo(profile.get("address"));
   }
 }

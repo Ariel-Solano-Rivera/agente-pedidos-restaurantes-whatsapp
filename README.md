@@ -34,6 +34,12 @@ El repositorio no contiene secretos. Después de copiar `.env.example` a `.env`,
 
 Sin esos valores el panel y la API administrativa arrancan normalmente; el callback no puede verificarse y el agente devuelve `LLM_NOT_CONFIGURED` solo si se intenta procesar un mensaje. Para una prueba local, exponer `http://localhost:8080` mediante un túnel HTTPS y registrar `<URL>/webhooks/whatsapp` como callback de Meta. Nunca pegar las claves en documentación, commits o conversaciones. Cambiar entre `LLM_PROVIDER=openai` y `LLM_PROVIDER=groq` no altera los contratos del agente.
 
+### Probar Dinia con el sandbox de Kapso
+
+El sandbox de Kapso usa un número y un webhook separados de la aplicación de Meta. En `.env` local completa `KAPSO_PHONE_NUMBER_ID=597907523413541`, `KAPSO_RESTAURANT_ID=11111111-1111-1111-1111-111111111111`, `KAPSO_API_KEY` y `KAPSO_WEBHOOK_SECRET`. Genera la API key en Kapso y elige un secreto propio para el webhook; no los compartas ni los subas al repositorio. Conserva la clave de IA que ya usas para Dinia.
+
+Reconstruye el backend con `docker compose up -d --build backend` y comprueba `http://localhost:8080/actuator/health`. Expón el puerto 8080 con `cloudflared tunnel --protocol http2 --url http://localhost:8080` y mantén el proceso abierto. En **Sandbox WhatsApp → Manage Webhooks** registra un webhook de número con URL `https://<dominio-del-tunel>/webhooks/kapso`, formato **Kapso v2** y únicamente el evento **Message received** (`whatsapp.message.received`). El servidor admite también raw Meta si esa opción está disponible. Usa el mismo secreto del webhook en `KAPSO_WEBHOOK_SECRET`; si Kapso muestra uno generado, copia ese valor al `.env` local y recrea el backend. Mantén el buffering desactivado para la primera prueba. No configures un agente automático de Kapso para este número; Dinia responde desde este backend. Comprueba primero una conversación desde el teléfono con sesión sandbox activa. El envío de imágenes/documentos como comprobantes requiere una prueba adicional con el sandbox real.
+
 ## Operativo hoy
 
 - Inicio de sesión HTTP Basic de demostración, roles y aislamiento por `restaurante_id` resuelto desde el usuario autenticado. `PLATFORM_ADMIN` es una cuenta global separada que crea negocios y su primer ADMIN, sin entrar en datos de esos restaurantes.

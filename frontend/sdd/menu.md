@@ -54,3 +54,8 @@ Esqueletos de filas al cargar, `aria-busy` en la fila en curso, vacíos «Aún n
 
 - Motivo obligatorio al marcar agotado: hoy solo se audita usuario, fecha y `correlation_id`. Guardar el motivo requiere una migración y aprobar el modelo.
 - Edición de varias presentaciones por plato y orden manual de platos.
+
+
+## Ingredientes informativos (2026-12-14)
+
+Crear y editar plato incluyen «Ingredientes que lleva el plato», un campo libre opcional de 1000 caracteres. Se guarda en `informationalIngredients` y se muestra bajo la descripción; si falta, la tabla indica «Ingredientes sin registrar». Esta ficha alimenta a Dinia y no cambia los retirables ni los extras.

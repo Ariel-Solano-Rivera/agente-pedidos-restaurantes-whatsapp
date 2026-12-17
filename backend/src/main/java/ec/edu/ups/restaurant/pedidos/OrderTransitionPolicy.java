@@ -21,15 +21,16 @@ public final class OrderTransitionPolicy {
   public static final String AVANCE = "AVANCE";
   public static final String RETROCESO = "RETROCESO";
 
-  public static final Set<String> STATUSES = Set.of("PENDING_DECISION", "ACCEPTED", "REJECTED", "PREPARING", "READY", "COMPLETED", "CANCELLED", "EXPIRED");
+  public static final Set<String> STATUSES = Set.of("PENDING_DECISION", "ACCEPTED", "REJECTED", "PREPARING", "READY", "DISPATCHED", "COMPLETED", "CANCELLED", "EXPIRED");
   /** Estados que COCINA puede consultar. */
-  public static final Set<String> KITCHEN_VISIBLE = Set.of("ACCEPTED", "PREPARING", "READY", "COMPLETED");
+  public static final Set<String> KITCHEN_VISIBLE = Set.of("ACCEPTED", "PREPARING", "READY", "DISPATCHED", "COMPLETED");
 
   private static final Map<String, List<String>> FORWARD = Map.of(
     "PENDING_DECISION", List.of("ACCEPTED", "REJECTED"),
     "ACCEPTED", List.of("PREPARING", "CANCELLED"),
     "PREPARING", List.of("READY"),
-    "READY", List.of("COMPLETED"));
+    "READY", List.of("COMPLETED", "DISPATCHED"),
+    "DISPATCHED", List.of("COMPLETED"));
   /**
    * TBD (ADR-001): ACCEPTED → PENDING_DECISION no se permite porque afecta la reserva. Desde la segunda ronda (bloque C) los
    * tres roles retroceden un paso con motivo; COCINA puede elegir OTRO sin texto porque no tiene tiempo de escribir.
@@ -41,10 +42,12 @@ public final class OrderTransitionPolicy {
 
   private OrderTransitionPolicy() {}
 
-  /** Transiciones que el rol puede ejecutar desde el estado actual, en el orden en que se muestran. */
-  public static List<Transition> allowed(String current, Role role) {
+  /** Transiciones según estado, modalidad y rol, en el orden en que se muestran. */
+  public static List<Transition> allowed(String current, String fulfillmentMode, Role role) {
+    if ("DISPATCHED".equals(current) && !"DELIVERY".equals(fulfillmentMode)) return List.of();
     var result = new java.util.ArrayList<Transition>();
     for (String target : FORWARD.getOrDefault(current, List.of())) {
+      if ("READY".equals(current) && ("DELIVERY".equals(fulfillmentMode) ? !"DISPATCHED".equals(target) : !"COMPLETED".equals(target))) continue;
       if (role != Role.COCINA || KITCHEN_FORWARD.contains(current + ">" + target)) {
         result.add(new Transition(target, Direction.FORWARD, false, DESTRUCTIVE.contains(target)));
       }
@@ -54,9 +57,12 @@ public final class OrderTransitionPolicy {
     return List.copyOf(result);
   }
 
+  /** Compatibilidad para consumidores sin modalidad: solo expone el flujo de retiro. */
+  public static List<Transition> allowed(String current, Role role) { return allowed(current, "PICKUP", role); }
+
   /** Valida la transición y devuelve el tipo de cambio que se registra en el historial. */
-  public static String validate(String current, String target, Role role, String reasonCode, String reason) {
-    Transition transition = allowed(current, role).stream().filter(item -> item.targetStatus().equals(target)).findFirst()
+  public static String validate(String current, String target, String fulfillmentMode, Role role, String reasonCode, String reason) {
+    Transition transition = allowed(current, fulfillmentMode, role).stream().filter(item -> item.targetStatus().equals(target)).findFirst()
       .orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "TRANSITION_NOT_ALLOWED", "La transición " + current + " → " + target + " no está permitida para tu rol"));
     if (transition.direction() == Direction.FORWARD) return AVANCE;
     ReasonCode code = parseReason(reasonCode);
@@ -64,6 +70,10 @@ public final class OrderTransitionPolicy {
     if (code == ReasonCode.OTRO && role != Role.COCINA && (reason == null || reason.isBlank())) throw new ApiException(HttpStatus.BAD_REQUEST, "REASON_TEXT_REQUIRED", "Describe el motivo cuando eliges «Otro»");
     if (reason != null && reason.trim().length() > MAX_REASON) throw new ApiException(HttpStatus.BAD_REQUEST, "REASON_TOO_LONG", "El motivo admite hasta 300 caracteres");
     return RETROCESO;
+  }
+
+  public static String validate(String current, String target, Role role, String reasonCode, String reason) {
+    return validate(current, target, "PICKUP", role, reasonCode, reason);
   }
 
   public static ReasonCode parseReason(String value) {

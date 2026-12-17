@@ -40,7 +40,7 @@ public record OrderFilter(String where, Map<String, Object> binds, int page, int
     var where = new StringBuilder("o.restaurante_id=:r");
     var binds = new LinkedHashMap<String, Object>();
     binds.put("r", restaurantId);
-    if (kitchen) where.append(" AND o.status IN ('ACCEPTED','PREPARING','READY','COMPLETED')");
+    if (kitchen) where.append(" AND o.status IN ('ACCEPTED','PREPARING','READY','DISPATCHED','COMPLETED')");
     if (present(status)) {
       String value = status.trim().toUpperCase();
       if (!OrderTransitionPolicy.STATUSES.contains(value)) throw invalid("Estado no reconocido");

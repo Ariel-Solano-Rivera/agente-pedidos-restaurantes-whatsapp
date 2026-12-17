@@ -31,3 +31,21 @@
   .pay-table td::before { content: attr(data-label); font-size: var(--text-xs); font-weight: var(--weight-semibold); letter-spacing: .06em; text-transform: uppercase; color: var(--text-subtle); }
   .pay-verified { text-align: right; }
 }
+.pay-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: flex-start; }
+.pay-actions .ds-btn { min-height: 36px; white-space: nowrap; }
+.pay-reject { display: grid; gap: var(--space-2); min-width: 190px; }
+.pay-reject label { display: grid; gap: var(--space-1); font-size: var(--text-xs); }
+.pay-reject textarea { min-height: 64px; resize: vertical; }
+
+.pay-receipt { width: min(760px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
+.pay-receipt[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.pay-receipt-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--border); }
+.pay-receipt-head h2 { margin: 0; font-size: var(--text-lg); }
+.pay-receipt-head p { margin: var(--space-1) 0 0; color: var(--text-muted); font-size: var(--text-sm); }
+.pay-receipt-view { min-width: 0; overflow: auto; overscroll-behavior: contain; background: var(--surface-sunken); }
+.pay-receipt-view p { margin: 0; padding: var(--space-6); text-align: center; color: var(--text-muted); }
+.pay-receipt-view img, .pay-receipt-view object { display: block; width: 100%; height: min(68dvh, 800px); border: 0; object-fit: contain; }
+.pay-receipt-view[data-expanded="true"] img { width: 160%; max-width: none; height: auto; }
+.pay-receipt .ds-modal__actions { flex-wrap: wrap; padding: var(--space-3) var(--space-4); background: var(--surface-raised); }
+.pay-receipt .ds-modal__actions:empty { display: none; }
+.pay-receipt a { text-decoration: none; }

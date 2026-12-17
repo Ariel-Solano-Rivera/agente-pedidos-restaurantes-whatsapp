@@ -13,7 +13,7 @@ import { PendingAction, TransitionDialog } from './TransitionDialog';
 import './orders.css';
 
 const PAGE_SIZE = 12;
-const KITCHEN_STATUSES = ['ACCEPTED', 'PREPARING', 'READY', 'COMPLETED'];
+const KITCHEN_STATUSES = ['ACCEPTED', 'PREPARING', 'READY', 'DISPATCHED', 'COMPLETED'];
 
 function params(filters: Filters, extra: Record<string, string> = {}) {
   const search = new URLSearchParams(extra);
@@ -89,13 +89,13 @@ function OrderCard({ order, kitchen, busy, onOpen, onAction, onConfirmPayment }:
   </article>;
 }
 
-export function OrdersPage({ auth, user, preset }: { auth: string; user: User; preset?: Partial<Filters> }) {
+export function OrdersPage({ auth, user, preset, initialOrderId }: { auth: string; user: User; preset?: Partial<Filters>; initialOrderId?: string }) {
   const kitchen = user.roles.includes('ROLE_COCINA') && !user.roles.includes('ROLE_ADMIN');
   const [filters, setFilters] = useState<Filters>({ ...emptyFilters, ...preset }); const [search, setSearch] = useState(preset?.q ?? ''); const [page, setPage] = useState(0); const [sort, setSort] = useState<OrderSort>('CREATED_DESC');
   const [data, setData] = useState<OrderPage>(); const [facets, setFacets] = useState<Facets>(); const [facetsLoading, setFacetsLoading] = useState(true);
   const [loadError, setLoadError] = useState(''); const [loading, setLoading] = useState(true);
   /** Pedido abierto en detalle; la lista conserva filtros, página y posición al volver. */
-  const [detailId, setDetailId] = useState<string>(); const [refreshKey, setRefreshKey] = useState(0); const listScroll = useRef(0);
+  const [detailId, setDetailId] = useState<string | undefined>(initialOrderId); const [refreshKey, setRefreshKey] = useState(0); const listScroll = useRef(0);
   const [pending, setPending] = useState<PendingAction>(); const [pendingPayment, setPendingPayment] = useState<PendingPayment>(); const [busy, setBusy] = useState(''); const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState<{ tone: 'ok' | 'error'; text: string }>(); const [rangeOpen, setRangeOpen] = useState(false); const [filtersOpen, setFiltersOpen] = useState(false);
 

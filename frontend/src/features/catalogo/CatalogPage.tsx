@@ -6,7 +6,7 @@ import '../../design/forms.css';
 import './catalog.css';
 
 type CatalogEntry = { id: string; name: string; active: boolean; description?: string; displayOrder?: number };
-type CatalogKind = 'categories' | 'presentations' | 'ingredients';
+type CatalogKind = 'categories' | 'presentations' | 'ingredients' | 'banks';
 type CatalogSource = ReturnType<typeof useLoad<CatalogEntry[]>>;
 type Notice = { tone: 'ok' | 'error'; text: string };
 
@@ -14,8 +14,9 @@ const sections: Record<CatalogKind, { title: string; singular: string; article: 
   categories: { title: 'Categorías', singular: 'categoría', article: 'la', description: 'Organizan los platos del menú.', deleteNote: 'Solo se puede eliminar si no tiene platos.' },
   presentations: { title: 'Presentaciones', singular: 'presentación', article: 'la', description: 'Definen la variante vendible de cada plato (por ejemplo, grande o vaso).', deleteNote: 'Los platos y pedidos existentes conservan su copia.' },
   ingredients: { title: 'Ingredientes', singular: 'ingrediente', article: 'el', description: 'Se usan como ingredientes retirables o extras con recargo.', deleteNote: 'Los platos y pedidos existentes conservan su copia.' },
+  banks: { title: 'Bancos', singular: 'banco', article: 'el', description: 'Bancos disponibles al registrar cuentas para transferencias.', deleteNote: 'Primero elimina las cuentas que usen este banco. Los pagos anteriores conservan su copia.' },
 };
-const KINDS: CatalogKind[] = ['categories', 'presentations', 'ingredients'];
+const KINDS: CatalogKind[] = ['categories', 'presentations', 'ingredients', 'banks'];
 
 function useDialog(open: boolean) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -25,13 +26,13 @@ function useDialog(open: boolean) {
 
 function CatalogSection({ kind, source, writable, auth, say }: { kind: CatalogKind; source: CatalogSource; writable: boolean; auth: string; say: (notice: Notice) => void }) {
   const section = sections[kind];
-  const [query, setQuery] = useState(''); const [editing, setEditing] = useState<CatalogEntry | null>(); const [name, setName] = useState('');
+  const [query, setQuery] = useState(''); const [editing, setEditing] = useState<CatalogEntry | null>(); const [name, setName] = useState(''); const [active, setActive] = useState(true);
   const [deleting, setDeleting] = useState<CatalogEntry>(); const [error, setError] = useState(''); const [saving, setSaving] = useState(false);
   const formRef = useDialog(editing !== undefined); const deleteRef = useDialog(Boolean(deleting));
   const endpoint = kind === 'categories' ? '/admin/categories' : `/admin/catalog/${kind}`;
   const filtered = (source.data ?? []).filter(entry => entry.name.toLocaleLowerCase('es').includes(query.trim().toLocaleLowerCase('es')));
 
-  function open(entry: CatalogEntry | null) { setEditing(entry); setName(entry?.name ?? ''); setError(''); }
+  function open(entry: CatalogEntry | null) { setEditing(entry); setName(entry?.name ?? ''); setActive(entry?.active ?? true); setError(''); }
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!name.trim()) { setError('Escribe un nombre.'); return; }
@@ -39,7 +40,7 @@ function CatalogSection({ kind, source, writable, auth, say }: { kind: CatalogKi
     try {
       const body = kind === 'categories'
         ? { name: name.trim(), description: editing?.description || '', displayOrder: editing?.displayOrder ?? (source.data?.length || 0) + 1, active: editing?.active ?? true }
-        : { name: name.trim(), active: editing?.active ?? true };
+        : { name: name.trim(), active: kind === 'banks' ? active : editing?.active ?? true };
       await api(editing ? `${endpoint}/${editing.id}` : endpoint, auth, { method: editing ? 'PUT' : 'POST', body: JSON.stringify(body) });
       await source.reload(); setEditing(undefined); say({ tone: 'ok', text: editing ? `«${name.trim()}» se actualizó.` : `«${name.trim()}» se agregó.` });
     } catch (caught) { setError(caught instanceof Error ? caught.message : 'No se pudo guardar.'); }
@@ -79,6 +80,7 @@ function CatalogSection({ kind, source, writable, auth, say }: { kind: CatalogKi
       {editing !== undefined && <><div className="dialog-header"><h2 id={`ct-form-${kind}`}>{editing ? `Editar ${section.singular}` : `Nueva ${section.singular}`}</h2><button type="button" className="ds-btn ds-btn--ghost" disabled={saving} onClick={() => setEditing(undefined)}>Cancelar</button></div>
         <form className="menu-form" onSubmit={event => void save(event)}>
           <label>Nombre<input value={name} onChange={event => setName(event.target.value)} placeholder={`Nombre de ${section.article} ${section.singular}`} maxLength={120} autoFocus aria-invalid={Boolean(error)} /></label>
+          {kind === 'banks' && <label className="ct-bank-active"><input type="checkbox" checked={active} onChange={event => setActive(event.target.checked)} /> Banco activo para cuentas nuevas</label>}
           {error && <p className="error" role="alert">{error}</p>}
           <button type="submit" className="ds-btn ds-btn--primary" disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button>
         </form></>}
@@ -94,12 +96,13 @@ export function CatalogPage({ auth, user }: { auth: string; user: User }) {
   const categories = useLoad<CatalogEntry[]>('/menu/categories', auth);
   const presentations = useLoad<CatalogEntry[]>('/menu/catalog/presentations', auth);
   const ingredients = useLoad<CatalogEntry[]>('/menu/catalog/ingredients', auth);
+  const banks = useLoad<CatalogEntry[]>('/menu/catalog/banks', auth);
   const [kind, setKind] = useState<CatalogKind>('categories'); const [notice, setNotice] = useState<Notice>();
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(undefined), 6000); return () => clearTimeout(timer); }, [notice]);
   const writable = user.roles.includes('ROLE_ADMIN');
-  const sources = { categories, presentations, ingredients };
+  const sources = { categories, presentations, ingredients, banks };
   return <section className="ct">
-    <PageHeader title="Catálogo" subtitle="Opciones reutilizables del restaurante: defínelas antes de crear o editar un plato." />
+    <PageHeader title="Catálogo" subtitle="Opciones reutilizables para los platos y las cuentas de transferencia del restaurante." />
     <div className="ds-tabs ct-tabs" role="tablist" aria-label="Catálogos">
       {KINDS.map(item => <button key={item} type="button" role="tab" id={`ct-tab-${item}`} aria-controls={`ct-panel-${item}`} className="ds-tab" aria-selected={kind === item} onClick={() => setKind(item)}>
         {sections[item].title}{sources[item].data && <span className="ds-chip__count">{sources[item].data!.length}</span>}

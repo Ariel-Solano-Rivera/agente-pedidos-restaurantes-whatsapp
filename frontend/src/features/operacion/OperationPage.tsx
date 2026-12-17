@@ -6,20 +6,19 @@ import '../../design/forms.css';
 import './operation.css';
 
 /** Contratos de operación (docs/contratos-api.md). El panel no calcula saldos, reservas ni tarifas: muestra lo que devuelve el backend. */
-type Settings = { receptionPaused: boolean; pauseReason: string };
+type BotSettings = { enabled: boolean };
 type Availability = { variantId: string; dish: string; variant: string; onHand: number; reserved: number; soldOut: boolean };
 type DeliveryFee = { fee: string | null };
 type Schedule = { id: string; dayOfWeek: number; opensAt: string; closesAt: string; closed: boolean };
-type Tab = 'reception' | 'availability' | 'schedules' | 'delivery';
+type Tab = 'bot' | 'availability' | 'schedules' | 'delivery';
 type Notice = { tone: 'ok' | 'error'; text: string };
 
-const TABS: Array<{ id: Tab; label: string; icon: 'pause' | 'utensilsOff' | 'calendar' | 'moto' }> = [
-  { id: 'reception', label: 'Recepción', icon: 'pause' }, { id: 'availability', label: 'Disponibilidad', icon: 'utensilsOff' },
+const TABS: Array<{ id: Tab; label: string; icon: 'chat' | 'utensilsOff' | 'calendar' | 'moto' }> = [
+  { id: 'bot', label: 'Atención', icon: 'chat' }, { id: 'availability', label: 'Disponibilidad', icon: 'utensilsOff' },
   { id: 'schedules', label: 'Horarios', icon: 'calendar' }, { id: 'delivery', label: 'Entrega', icon: 'moto' },
 ];
 /** `day_of_week`: 0 = domingo … 6 = sábado (confirmado; igual que EXTRACT(DOW) y Date.getDay()). Se listan de lunes a domingo. */
 const DAYS = [1, 2, 3, 4, 5, 6, 0].map(day => ({ day, label: ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'][day] }));
-const PAUSE_REASONS = ['Cocina saturada', 'Cierre anticipado', 'Falta de producto'];
 const ADJUST_REASONS = ['Venta presencial', 'Reposición de porciones', 'Corrección de conteo', 'Otro'];
 const money = (value: string) => new Intl.NumberFormat('es-EC', { style: 'currency', currency: 'USD' }).format(Number(value));
 const hhmm = (value: string) => value?.slice(0, 5) ?? '';
@@ -33,43 +32,39 @@ function Dialog({ open, title, onClose, children, busy }: { open: boolean; title
   </dialog>;
 }
 
-function Reception({ auth, admin, say }: { auth: string; admin: boolean; say: (notice: Notice) => void }) {
-  const settings = useLoad<Settings>('/operation/settings', auth);
-  const [open, setOpen] = useState(false); const [reason, setReason] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
-  if (settings.error) return <EmptyState illustration="error" title="No pudimos cargar la recepción" description={settings.error} />;
+function BotControl({ auth, admin, say }: { auth: string; admin: boolean; say: (notice: Notice) => void }) {
+  const settings = useLoad<BotSettings>('/operation/bot', auth);
+  const [open, setOpen] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  if (settings.error) return <EmptyState illustration="error" title="No pudimos cargar la atención" description={settings.error} />;
   if (!settings.data) return <Skeleton height={140} radius="var(--radius-lg)" />;
-  const paused = settings.data.receptionPaused;
+  const enabled = settings.data.enabled;
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!paused && !reason.trim()) { setError('Indica el motivo de la pausa.'); return; }
     setBusy(true); setError('');
     try {
-      await api('/admin/operation/settings', auth, { method: 'PUT', body: JSON.stringify({ receptionPaused: !paused, pauseReason: paused ? '' : reason.trim() }) });
-      await settings.reload(); setOpen(false); say({ tone: 'ok', text: paused ? 'La recepción de pedidos se reanudó.' : 'La recepción quedó pausada: no se crearán solicitudes nuevas.' });
-    } catch (caught) { setError(errorText(caught, 'No se pudo cambiar la recepción.')); }
+      await api('/admin/operation/bot', auth, { method: 'PUT', body: JSON.stringify({ enabled: !enabled }) });
+      await settings.reload(); setOpen(false); say({ tone: 'ok', text: enabled ? 'Dinia está desactivada. El equipo atenderá los mensajes desde CRM.' : 'Dinia volvió a responder automáticamente.' });
+    } catch (caught) { setError(errorText(caught, 'No se pudo cambiar la atención.')); }
     finally { setBusy(false); }
   }
   return <>
-    <div className="op-reception" data-paused={paused}>
-      <span className="op-reception__icon"><Icon name={paused ? 'pause' : 'play'} size={32} /></span>
+    <div className="op-reception" data-paused={!enabled}>
+      <span className="op-reception__icon"><Icon name={enabled ? 'chat' : 'user'} size={32} /></span>
       <div className="op-reception__text">
-        <h2>{paused ? 'Recepción pausada' : 'Recibiendo pedidos'}</h2>
-        <p>{paused ? (settings.data.pauseReason || 'Sin motivo registrado.') : 'El agente puede crear solicitudes nuevas para el restaurante.'}</p>
-        {paused && <p className="op-hint">Mientras esté pausada se informa indisponibilidad y no se crean solicitudes nuevas.</p>}
+        <h2>{enabled ? 'Dinia responde automáticamente' : 'Atención manual activa'}</h2>
+        <p>{enabled ? 'Dinia atiende los mensajes de WhatsApp. El personal puede tomar una conversación desde CRM.'
+          : 'Dinia no responde. Los mensajes nuevos quedan en CRM para que el equipo los atienda.'}</p>
       </div>
-      {admin ? <button type="button" className={`ds-btn ds-btn--lg ${paused ? 'ds-btn--primary' : 'ds-btn--secondary'}`} onClick={() => { setReason(''); setError(''); setOpen(true); }}>
-        <Icon name={paused ? 'play' : 'pause'} />{paused ? 'Reanudar recepción' : 'Pausar recepción'}</button>
-        : <p className="op-hint">Solo administración pausa o reanuda la recepción.</p>}
+      {admin ? <button type="button" className={`ds-btn ds-btn--lg ${enabled ? 'ds-btn--secondary' : 'ds-btn--primary'}`} onClick={() => { setError(''); setOpen(true); }}>
+        <Icon name={enabled ? 'pause' : 'play'} />{enabled ? 'Desactivar Dinia' : 'Activar Dinia'}</button>
+        : <p className="op-hint">Solo administración cambia el modo de atención.</p>}
     </div>
-    <Dialog open={open} title={paused ? 'Reanudar recepción' : 'Pausar recepción'} busy={busy} onClose={() => setOpen(false)}>
+    <Dialog open={open} title={enabled ? 'Pasar a atención manual' : 'Activar a Dinia'} busy={busy} onClose={() => setOpen(false)}>
       <form className="menu-form" onSubmit={submit}>
-        {paused ? <p className="op-hint">El restaurante volverá a recibir solicitudes nuevas.</p> : <>
-          <fieldset className="ds-filter-group"><legend className="ds-eyebrow">Motivo rápido</legend>
-            {PAUSE_REASONS.map(item => <button key={item} type="button" className="ds-chip" aria-pressed={reason === item} onClick={() => setReason(item)}><Icon name="check" size={16} className="ds-chip__check" />{item}</button>)}</fieldset>
-          <label>Motivo<textarea maxLength={300} rows={2} value={reason} onChange={event => setReason(event.target.value)} placeholder="Explica por qué se pausa" aria-invalid={Boolean(error)} /></label>
-        </>}
+        <p className="op-hint">{enabled ? 'Los mensajes seguirán llegando al CRM. El equipo deberá tomar cada conversación para responder por WhatsApp.'
+          : 'Dinia volverá a responder en los chats sin responsable. Las conversaciones que una persona ya tomó continuarán bajo su control.'}</p>
         {error && <p className="error" role="alert">{error}</p>}
-        <button type="submit" className={`ds-btn ${paused ? 'ds-btn--primary' : 'ds-btn--danger'}`} disabled={busy}>{busy ? 'Guardando…' : paused ? 'Reanudar recepción' : 'Pausar recepción'}</button>
+        <button type="submit" className="ds-btn ds-btn--primary" disabled={busy}>{busy ? 'Guardando…' : enabled ? 'Pasar a atención manual' : 'Activar Dinia'}</button>
       </form>
     </Dialog>
   </>;
@@ -128,14 +123,33 @@ function AvailabilityTab({ auth, canAdjust, say }: { auth: string; canAdjust: bo
 
 function Schedules({ auth, admin, say }: { auth: string; admin: boolean; say: (notice: Notice) => void }) {
   const rows = useLoad<Schedule[]>('/operation/schedules', auth);
-  const [day, setDay] = useState<number>(); const [opens, setOpens] = useState('09:00'); const [closes, setCloses] = useState('17:00'); const [closed, setClosed] = useState(false);
+  const [day, setDay] = useState<number>(); const [editing, setEditing] = useState<Schedule>(); const [removing, setRemoving] = useState<Schedule>();
+  const [opens, setOpens] = useState('09:00'); const [closes, setCloses] = useState('17:00'); const [closed, setClosed] = useState(false);
   const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  function add(dayOfWeek: number) { setEditing(undefined); setDay(dayOfWeek); setOpens('09:00'); setCloses('17:00'); setClosed(false); setError(''); }
+  function edit(schedule: Schedule) { setEditing(schedule); setDay(schedule.dayOfWeek); setOpens(schedule.closed ? '09:00' : hhmm(schedule.opensAt)); setCloses(schedule.closed ? '17:00' : hhmm(schedule.closesAt)); setClosed(schedule.closed); setError(''); }
+  function close() { setDay(undefined); setEditing(undefined); }
   async function submit(event: FormEvent) {
     event.preventDefault(); if (day === undefined) return;
     if (!closed && closes <= opens) { setError('La hora de cierre debe ser posterior a la de apertura.'); return; }
     setBusy(true); setError('');
-    try { await api('/admin/schedules', auth, { method: 'POST', body: JSON.stringify({ dayOfWeek: day, opensAt: closed ? '00:00' : opens, closesAt: closed ? '00:00' : closes, closed }) }); await rows.reload(); setDay(undefined); say({ tone: 'ok', text: 'Horario guardado.' }); }
+    try {
+      await api(editing ? `/admin/schedules/${editing.id}` : '/admin/schedules', auth, {
+        method: editing ? 'PUT' : 'POST',
+        body: JSON.stringify({ ...(!editing && { dayOfWeek: day }), opensAt: closed ? '00:00' : opens, closesAt: closed ? '00:00' : closes, closed }),
+      });
+      await rows.reload(); close(); say({ tone: 'ok', text: editing ? 'Horario actualizado.' : 'Horario guardado.' });
+    }
     catch (caught) { setError(errorText(caught, 'No se pudo guardar el horario.')); }
+    finally { setBusy(false); }
+  }
+  async function remove() {
+    if (!removing) return;
+    setBusy(true); setError('');
+    try {
+      await api(`/admin/schedules/${removing.id}`, auth, { method: 'DELETE' });
+      await rows.reload(); setRemoving(undefined); say({ tone: 'ok', text: 'Horario eliminado.' });
+    } catch (caught) { setError(errorText(caught, 'No se pudo eliminar el horario.')); }
     finally { setBusy(false); }
   }
   if (rows.error) return <EmptyState illustration="error" title="No pudimos cargar los horarios" description={rows.error} />;
@@ -145,19 +159,29 @@ function Schedules({ auth, admin, say }: { auth: string; admin: boolean; say: (n
       const items = rows.data!.filter(item => item.dayOfWeek === number);
       return <li key={number} className="op-day">
         <b>{label}</b>
-        <span className="op-day__hours">{items.length ? items.map(item => item.closed ? <span key={item.id} className="ds-badge" data-status="EXPIRED"><Icon name="ban" size={14} />Cerrado</span>
-          : <span key={item.id} className="ds-num op-day__range">{hhmm(item.opensAt)} – {hhmm(item.closesAt)}</span>) : <span className="op-muted">Sin horario</span>}</span>
-        {admin && !items.length && <button type="button" className="ds-btn ds-btn--ghost" onClick={() => { setDay(number); setClosed(false); setError(''); }}><Icon name="plus" size={16} />Agregar</button>}
+        <span className="op-day__hours">{items.length ? items.map(item => <span key={item.id} className="op-day__interval">
+          {item.closed ? <span className="ds-badge" data-status="EXPIRED"><Icon name="ban" size={14} />Cerrado</span>
+            : <span className="ds-num op-day__range">{hhmm(item.opensAt)} – {hhmm(item.closesAt)}</span>}
+          {admin && <button type="button" className="ds-btn ds-btn--ghost op-day__edit" onClick={() => edit(item)} aria-label={`Editar horario del ${label.toLowerCase()}${item.closed ? ' cerrado' : ` de ${hhmm(item.opensAt)} a ${hhmm(item.closesAt)}`}`}>Editar</button>}
+          {admin && <button type="button" className="ds-btn ds-btn--ghost op-day__remove" onClick={() => { setError(''); setRemoving(item); }} aria-label={`Eliminar horario del ${label.toLowerCase()}${item.closed ? ' cerrado' : ` de ${hhmm(item.opensAt)} a ${hhmm(item.closesAt)}`}`}>Eliminar</button>}
+        </span>) : <span className="op-muted">Sin horario</span>}</span>
+        {admin && !items.length && <button type="button" className="ds-btn ds-btn--ghost" onClick={() => add(number)}><Icon name="plus" size={16} />Agregar</button>}
       </li>;
     })}</ul>
-    <p className="op-hint">Editar o borrar un horario todavía no está disponible en el backend.</p>
-    <Dialog open={day !== undefined} title={`Horario del ${DAYS.find(item => item.day === day)?.label.toLowerCase() ?? ''}`} busy={busy} onClose={() => setDay(undefined)}>
+    <Dialog open={day !== undefined} title={`${editing ? 'Editar' : 'Agregar'} horario del ${DAYS.find(item => item.day === day)?.label.toLowerCase() ?? ''}`} busy={busy} onClose={close}>
       <form className="menu-form" onSubmit={submit}>
         <label className="ds-switch"><input type="checkbox" role="switch" checked={closed} onChange={event => setClosed(event.target.checked)} />Cerrado todo el día</label>
         {!closed && <div className="form-grid"><label>Abre<input type="time" value={opens} onChange={event => setOpens(event.target.value)} required /></label><label>Cierra<input type="time" value={closes} onChange={event => setCloses(event.target.value)} required /></label></div>}
         {error && <p className="error" role="alert">{error}</p>}
         <button type="submit" className="ds-btn ds-btn--primary" disabled={busy}>{busy ? 'Guardando…' : 'Guardar horario'}</button>
       </form>
+    </Dialog>
+    <Dialog open={Boolean(removing)} title={`Eliminar horario del ${DAYS.find(item => item.day === removing?.dayOfWeek)?.label.toLowerCase() ?? ''}`} busy={busy} onClose={() => setRemoving(undefined)}>
+      <div className="menu-form">
+        <p className="op-hint">Se quitará este intervalo. Si es el último del día, Dinia no tomará pedidos para ese día. Podrás agregar otro horario después.</p>
+        {error && <p className="error" role="alert">{error}</p>}
+        <button type="button" className="ds-btn ds-btn--danger" disabled={busy} onClick={() => void remove()}>{busy ? 'Eliminando…' : 'Eliminar horario'}</button>
+      </div>
     </Dialog>
   </>;
 }
@@ -179,25 +203,28 @@ function Delivery({ auth, admin, say }: { auth: string; admin: boolean; say: (no
   return <>
     <p className="op-hint">La entrega tiene una tarifa única por restaurante. La dirección se guarda para preparar el envío; no se calcula distancia ni zona.</p>
     <p>Tarifa vigente: <strong>{current.data.fee == null ? 'Sin configurar' : money(current.data.fee)}</strong></p>
-    {admin && <form className="menu-form" onSubmit={submit}>
-      <label>Tarifa fija por entrega (USD)<input inputMode="decimal" value={fee} onChange={event => setFee(event.target.value)} placeholder="2.00" /></label>
-      {error && <p className="error" role="alert">{error}</p>}
+    {admin && <form className="op-delivery-form" onSubmit={submit}>
+      <label className="ds-field" htmlFor="delivery-flat-fee">
+        <span className="ds-field__label">Tarifa fija por entrega (USD)</span>
+        <span className="op-delivery-form__amount"><span aria-hidden="true">$</span><input id="delivery-flat-fee" className="ds-input" inputMode="decimal" value={fee} onChange={event => { setFee(event.target.value); setError(''); }} placeholder="2.00" aria-invalid={Boolean(error)} aria-describedby={error ? 'delivery-flat-fee-error' : undefined} /></span>
+      </label>
       <button type="submit" className="ds-btn ds-btn--primary" disabled={busy}>{busy ? 'Guardando…' : 'Guardar tarifa'}</button>
+      {error && <p id="delivery-flat-fee-error" className="ds-field__error" role="alert"><Icon name="alert" size={16} />{error}</p>}
     </form>}
   </>;
 }
 export function OperationPage({ auth, user }: { auth: string; user: User }) {
   const admin = user.roles.includes('ROLE_ADMIN'); const canAdjust = admin || user.roles.includes('ROLE_CAJA');
-  const [tab, setTab] = useState<Tab>('reception'); const [notice, setNotice] = useState<Notice>();
+  const [tab, setTab] = useState<Tab>('bot'); const [notice, setNotice] = useState<Notice>();
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(undefined), 6000); return () => clearTimeout(timer); }, [notice]);
   return <section className="op">
-    <PageHeader title="Operación diaria" subtitle="Recepción de pedidos, porciones disponibles, horarios y tarifa de entrega." />
+    <PageHeader title="Operación diaria" subtitle="Atención automática, porciones disponibles, horarios y tarifa de entrega." />
     <div className="ds-tabs op-tabs" role="tablist" aria-label="Secciones de operación">
       {TABS.map(item => <button key={item.id} type="button" role="tab" id={`op-tab-${item.id}`} aria-controls={`op-panel-${item.id}`} className="ds-tab" aria-selected={tab === item.id} onClick={() => setTab(item.id)}><Icon name={item.icon} size={18} />{item.label}</button>)}
     </div>
     {notice && <p className="orders-notice op-notice" data-tone={notice.tone} role={notice.tone === 'error' ? 'alert' : 'status'}><Icon name={notice.tone === 'ok' ? 'checkCircle' : 'alert'} size={18} />{notice.text}</p>}
     <div className="ds-card op-panel" role="tabpanel" id={`op-panel-${tab}`} aria-labelledby={`op-tab-${tab}`}>
-      {tab === 'reception' && <Reception auth={auth} admin={admin} say={setNotice} />}
+      {tab === 'bot' && <BotControl auth={auth} admin={admin} say={setNotice} />}
       {tab === 'availability' && <AvailabilityTab auth={auth} canAdjust={canAdjust} say={setNotice} />}
       {tab === 'schedules' && <Schedules auth={auth} admin={admin} say={setNotice} />}
       {tab === 'delivery' && <Delivery auth={auth} admin={admin} say={setNotice} />}

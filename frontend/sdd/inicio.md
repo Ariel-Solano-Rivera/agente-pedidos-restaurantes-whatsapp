@@ -8,7 +8,7 @@ Primera pantalla tras iniciar sesión: muestra «lo que pide atención ahora» s
 
 - Código: `src/features/inicio/HomePage.tsx`, `src/features/inicio/home.css`; componentes `Icon`, `PageHeader`, `EmptyState` y `Skeleton` de `src/design/`.
 - API (sin endpoints nuevos):
-  - `GET /dashboard`: nombre del restaurante, estado de recepción y motivo de pausa, fecha, plato más vendido (`topDish`, histórico), tareas programadas y `cash {collected, receivable}` de hoy (`null` para COCINA).
+  - `GET /dashboard`: nombre del restaurante, `botEnabled`, fecha, plato más vendido (`topDish`, histórico), tareas programadas y `cash {collected, receivable}` de hoy (`null` para COCINA).
   - `GET /orders?status=…&size=1`: se usa solo `total` para contar pedidos por estado (sin rango de fechas).
   - `GET /crm/conversations?tab=PENDING&size=1` (ADMIN, CAJA): `total` de conversaciones por contestar (el último mensaje es del cliente; lo calcula el backend).
   - `GET /menu/dishes` (ADMIN): platos con `active = true` y `available = false`; misma regla que «Platos agotados» del dashboard.
@@ -16,7 +16,7 @@ Primera pantalla tras iniciar sesión: muestra «lo que pide atención ahora» s
 
 ## Comportamiento visible
 
-- Encabezado: saludo según la hora («Buenos días», «Buenas tardes», «Buenas noches»), nombre del restaurante y fecha; insignia «Recepción activa» o «Recepción pausada» (icono y texto) y botón «Actualizado HH:MM» que recarga. Si la recepción está pausada, un aviso muestra el motivo.
+- Encabezado: saludo según la hora («Buenos días», «Buenas tardes», «Buenas noches»), nombre del restaurante y fecha; insignia «Dinia activa» o «Atención manual» y botón «Actualizado HH:MM» que recarga. Si Dinia está desactivada, un aviso dirige al CRM para atender los mensajes.
 - «Ahora mismo»: tarjetas grandes con icono, cifra, explicación y enlace a la página que resuelve:
   - ADMIN: Por aceptar (`PENDING_DECISION`) → Pedidos; Por cobrar hoy → Pedidos; Por contestar → CRM; Platos agotados (con hasta dos nombres y «y N más») → Menú.
   - CAJA: Por aceptar, Cobrado hoy, Por cobrar hoy y Por contestar.

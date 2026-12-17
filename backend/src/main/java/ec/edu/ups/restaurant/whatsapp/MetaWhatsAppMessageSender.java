@@ -5,11 +5,9 @@ import ec.edu.ups.restaurant.common.ApiException;
 import java.util.Map;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
-import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
-@Component
 public class MetaWhatsAppMessageSender implements WhatsAppMessageSender {
   private final WhatsAppProperties properties;
   private final WebClient client;
@@ -21,14 +19,24 @@ public class MetaWhatsAppMessageSender implements WhatsAppMessageSender {
 
   @Override
   public Mono<SentMessage> sendText(String phoneNumberId, String recipient, String body) {
+    return send(phoneNumberId, recipient, Map.of(
+      "messaging_product", "whatsapp", "recipient_type", "individual", "to", recipient,
+      "type", "text", "text", Map.of("preview_url", false, "body", body)));
+  }
+
+  @Override
+  public Mono<SentMessage> sendConfirmation(String phoneNumberId, String recipient, String body, String actionId) {
+    return send(phoneNumberId, recipient, Map.of(
+      "messaging_product", "whatsapp", "recipient_type", "individual", "to", recipient,
+      "type", "interactive", "interactive", Map.of(
+        "type", "button", "body", Map.of("text", body),
+        "action", Map.of("buttons", java.util.List.of(Map.of("type", "reply",
+          "reply", Map.of("id", actionId, "title", "Confirmar pedido")))))));
+  }
+
+  private Mono<SentMessage> send(String phoneNumberId, String recipient, Map<String, Object> payload) {
     if (properties.accessToken().isBlank()) return Mono.error(unavailable("WHATSAPP_ACCESS_TOKEN no está configurado"));
     if (phoneNumberId == null || phoneNumberId.isBlank()) return Mono.error(unavailable("WHATSAPP_PHONE_NUMBER_ID no está configurado"));
-    Map<String, Object> payload = Map.of(
-      "messaging_product", "whatsapp",
-      "recipient_type", "individual",
-      "to", recipient,
-      "type", "text",
-      "text", Map.of("preview_url", false, "body", body));
     return client.post().uri("/{version}/{phone}/messages", properties.graphApiVersion(), phoneNumberId)
       .header(HttpHeaders.AUTHORIZATION, "Bearer " + properties.accessToken())
       .bodyValue(payload)

@@ -4,7 +4,7 @@
 
 Expone dos proyecciones de solo lectura para Inicio y la página Dashboard del panel:
 
-- `GET /dashboard` para todos los roles: nombre del restaurante, pausa de recepción, plato con más unidades históricas, tareas programadas y, solo para ADMIN y CAJA, cobrado y por cobrar de hoy.
+- `GET /dashboard` para todos los roles: nombre del restaurante, estado de Dinia (`botEnabled`), plato con más unidades históricas, tareas programadas y, solo para ADMIN y CAJA, cobrado y por cobrar de hoy.
 - `GET /dashboard/admin` para ADMIN: indicadores del período con comparación frente al período anterior de igual duración.
 
 No modifica pedidos, pagos, disponibilidad ni tareas. No calcula ganancia: el sistema no guarda costos, recetas ni compras.
@@ -23,7 +23,7 @@ No modifica pedidos, pagos, disponibilidad ni tareas. No calcula ganancia: el si
 
 ## Contratos y permisos
 
-- `GET /api/v1/dashboard` (ADMIN, CAJA, COCINA): `restaurantName`, `receptionPaused`, `pauseReason`, `generatedAt`, `topDish`, hasta tres `tasks` `SCHEDULED` desde el inicio del día y `cash: {collected, receivable}` del día. **COCINA recibe `cash = null`.**
+- `GET /api/v1/dashboard` (ADMIN, CAJA, COCINA): `restaurantName`, `botEnabled`, `generatedAt`, `topDish`, hasta tres `tasks` `SCHEDULED` desde el inicio del día y `cash: {collected, receivable}` del día. **COCINA recibe `cash = null`.**
 - `GET /api/v1/dashboard/admin?range=TODAY|LAST_7_DAYS|LAST_30_DAYS` (solo ADMIN; por defecto `TODAY`). CAJA y COCINA reciben 403 `FORBIDDEN`; un rango desconocido devuelve 400 `RANGE_INVALID`.
   - Respuesta: `range`, `timezone`, `from`, `to`, `previousFrom`, `previousTo`, `generatedAt`.
   - Indicadores con `{current, previous}`: `collected`, `receivable`, `completedSales`, `completedOrders`, `averageTicket`, `acceptanceRate`, `decisionMinutes`, `preparationMinutes`, `newCustomers`, `returningCustomers`.
@@ -84,3 +84,7 @@ No modifica pedidos, pagos, disponibilidad ni tareas. No calcula ganancia: el si
 - **TBD:** al integrar el CRM, ¿una derivación sin contestar debe ser la que tiene el último mensaje del cliente, en lugar de `OPEN`?
 - **TBD:** costo opcional por plato para estimar margen; no implementado.
 - CRUD de tareas, alertas, exportación y estados de pago definitivos (ADR-001).
+
+## Pedido Enviado en indicadores (2026-12-14)
+
+`DISPATCHED` cuenta entre los pedidos aceptados y decididos, y entre importes pendientes de cobro. Las ventas completadas siguen contando exclusivamente `COMPLETED`.

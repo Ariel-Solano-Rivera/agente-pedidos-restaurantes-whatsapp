@@ -1,6 +1,20 @@
 # Marca e información del restaurante
 
+Las coordenadas guardadas en Configuración se usan para crear un enlace de Google Maps que Dinia comparte con clientes que preguntan por el local o por el retiro. La dirección escrita y el punto se consultan en cada turno. El enlace representa el punto exacto marcado por ADMIN y se omite si no hay coordenadas.
+
+## Sugerencia de dirección (2026-12-12)
+
+La dirección sugerida combina la calle base de Nominatim con una transversal solo si Overpass encuentra un nodo vial compartido con otra calle nombrada a menos de 85 metros del punto. Excluye servicios, senderos, escaleras y vías ciclistas como transversales. Escoge el cruce más cercano, no una calle paralela. Consulta `https://ovp.dresel.systems/api-sa` por defecto, configurable con `OVERPASS_BASE_URL`, con un radio de 110 metros, tiempo máximo de diez segundos y salida limitada a 2 MB. Si Overpass no responde, conserva la dirección base. El resultado usa el caché existente por punto. El texto siempre queda sujeto a revisión de ADMIN antes de guardar.
+
+Administración resuelve una selección del mapa del local sin escribir en el perfil. Solo ADMIN puede consultar. Se valida el par antes de enviarlo al proveedor y se limita el tráfico total de la instancia. Se prueba con respuestas simuladas de una calle de Cuenca y un punto sin calle, sin enviar datos reales.
+
+- `POST /admin/business-profile/address-suggestion` recibe `{latitude,longitude}` y devuelve `{address}` con calle, número y localidad disponibles, o 204 sin calle utilizable. Errores 400 por punto inválido, 403 por permisos, 429 por límite local y 503 por fallo del proveedor.
+- `administracion/RestaurantAddressLookup.java` consulta la capa de direcciones de Nominatim en español con las coordenadas del local redondeadas a seis decimales. El proveedor no recibe el nombre, la dirección escrita, el contacto ni datos de pedidos. Se identifica la aplicación y se aplica un plazo de cinco segundos. La calle más cercana puede diferir de la real.
+- Despliegue de pruebas con una sola instancia, caché en memoria de hasta 256 puntos por 24 horas y una consulta externa por segundo como máximo. Según la [política de Nominatim](https://operations.osmfoundation.org/policies/nominatim/), el límite es para toda la aplicación. Antes de escalar a varias instancias, centralizar el límite o configurar otro servicio compatible con `NOMINATIM_BASE_URL`. Solo para ubicaciones públicas de locales seleccionadas por ADMIN. Sin búsquedas automáticas al teclear ni consultas periódicas.
+
 ## Propósito y alcance
+
+El campo `address` de Información del negocio se comparte con Dinia como dirección pública para el retiro de pedidos. Los cambios guardados se reflejan en el siguiente turno sin reiniciar. El agente no obtiene el contacto administrativo ni las coordenadas de reparto mediante esta consulta.
 
 Guarda y entrega la marca del restaurante del usuario autenticado: color principal, color secundario y logo o foto del local. También entrega y actualiza su nombre, ubicación o dirección y contacto. Calcula los avisos de contraste WCAG AA. El panel aplica la marca; solo ADMIN modifica la marca o información.
 
@@ -18,7 +32,7 @@ Guarda y entrega la marca del restaurante del usuario autenticado: color princip
 - `POST /admin/branding/logo` (ADMIN), `multipart/form-data` con `file`: guarda o reemplaza el logo, siempre convertido a WebP (bloque D).
 - `DELETE /admin/branding/logo` (ADMIN): quita el logo.
 - CAJA y COCINA reciben 403 `FORBIDDEN` en las rutas `/admin/branding*`.
-- `GET /admin/business-profile` y `PUT /admin/business-profile` (ADMIN): leen o reemplazan `{name, address, contact, deliveryLatitude, deliveryLongitude}` solo del restaurante autenticado. Las coordenadas opcionales determinan el punto de salida de las entregas; si se omiten en un PUT previo se conservan. CAJA y COCINA reciben 403 `FORBIDDEN`.
+- `GET /admin/business-profile` y `PUT /admin/business-profile` (ADMIN) leen o reemplazan `{name, address, contact, deliveryLatitude, deliveryLongitude}` del restaurante autenticado. Las coordenadas opcionales marcan el local y se conservan al omitirlas. Para quitarlas, PUT acepta `clearDeliveryOrigin:true` sin coordenadas. Enviarlas junto a esa opción da 400. CAJA y COCINA reciben 403 `FORBIDDEN`.
 
 ## Validaciones y efectos de estado
 
@@ -43,6 +57,8 @@ Guarda y entrega la marca del restaurante del usuario autenticado: color princip
 - Las operaciones son idempotentes por naturaleza (reemplazo del valor) y no usan `Idempotency-Key`.
 
 ## Pruebas
+
+- `RestaurantAddressLookupTest` simula proveedor, formato, caché, límite y fallo externo. `BusinessProfileIntegrationTest` verifica además permisos y coordenadas inválidas en la consulta y distingue omitir el punto de quitarlo conservando la dirección.
 
 - `BrandingPolicyTest`: formato y normalización, contraste (21:1 para negro sobre blanco, límite de `#767676`) y detección de PNG, JPEG y WebP frente a SVG o GIF renombrados.
 - `BrandingIntegrationTest` (Testcontainers): lectura para todos los roles, 403 para CAJA, color inválido, normalización y avisos, auditoría, SVG renombrado como `.png` rechazado, 413 por tamaño, PNG declarado como JPEG guardado y servido como `image/webp` (firma `RIFF`), borrado y aislamiento con Sierra Verde. `ImageServiceTest`: PNG, JPEG y WebP de entrada, reducción a 1600 px con proporción y transparencia, y rechazo de SVG o PNG truncado con el prefijo del llamador.

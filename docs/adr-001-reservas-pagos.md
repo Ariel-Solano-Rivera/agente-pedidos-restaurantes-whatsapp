@@ -1,5 +1,7 @@
 # ADR-001 — Propuesta de reservas y estados de pago
 
+**Actualización 2026-12-12 — flujo de pago implementado:** el cliente confirma y crea `PENDING_DECISION`; ADMIN/CAJA acepta antes de Cocina. Solo después se solicita la transferencia. Retiro admite transferencia o efectivo al retirar; domicilio solo transferencia. Todas las cuentas se presentan juntas. El comprobante del intento vigente basta para dejar el pago `PENDING_VERIFICATION`; ADMIN/CAJA confirma o rechaza con motivo, y un rechazo permite nuevo intento. V25 guarda cuenta bancaria por restaurante, copia de las cuentas ofrecidas o la cuenta histórica, comprobante privado y aviso. La reserva de inventario, vencimiento, reembolso y conciliación automática siguen propuestos, sin implementación. Esta actualización reemplaza las frases históricas de este ADR que decían que rechazo y comprobantes estaban pendientes; los puntos sobre reserva siguen abiertos.
+
 **Estado: transiciones manuales de pedidos validadas por el usuario el 2026-11-07; estados de pago y confirmación manual validados el 2026-11-11 (`POST /payments/{id}/confirm`, ADMIN y CAJA, desde `PENDING` o `PENDING_VERIFICATION` a `CONFIRMED`, auditado e idempotente, sin efecto sobre el estado del pedido); la reserva y el rechazo de pagos continúan pendientes.**
 
 ## Propuesta

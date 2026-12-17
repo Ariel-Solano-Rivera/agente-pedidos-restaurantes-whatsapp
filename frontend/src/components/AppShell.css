@@ -1,7 +1,9 @@
 /* Estructura general del panel (rediseño, etapa 1). Usa solo tokens de src/design/tokens.css. */
 html { background: var(--bg); }
 
-.shell { display: grid; grid-template-columns: 256px minmax(0, 1fr); min-height: 100svh; }
+.shell { --notification-toast-left: calc(256px + var(--space-4)); display: grid; grid-template-columns: 256px minmax(0, 1fr); min-height: 100svh; }
+.shell [data-sileo-viewport] [data-sileo-title] { font-size: .95rem; line-height: 1.25rem; font-weight: var(--weight-semibold); }
+.shell [data-sileo-viewport] [data-sileo-description] { font-size: 1rem; line-height: 1.5rem; }
 .shell-skip { position: absolute; left: var(--space-4); top: -100px; z-index: 50; padding: var(--space-2) var(--space-4); border-radius: var(--radius-md); color: var(--on-action); background: var(--action-bg); font-weight: var(--weight-semibold); }
 .shell-skip:focus { top: var(--space-4); }
 .shell-main { min-width: 0; padding: var(--space-10) clamp(var(--space-6), 4vw, var(--space-14)) var(--space-14); }
@@ -57,6 +59,9 @@ html { background: var(--bg); }
 .shell-side .shell-nav__item:hover { color: var(--shell-side-ink); background: var(--shell-side-hover); }
 .shell-side .shell-nav__item[aria-current="page"],
 .shell-side .shell-nav__item[aria-current="page"]:hover { color: var(--brand-primary); background: var(--shell-side-ink); }
+.shell-nav__count { margin-left: auto; min-width: 22px; height: 22px; display: inline-grid; place-items: center; padding: 0 5px; border-radius: var(--radius-pill); color: #fff; background: #d74444; font-size: 11px; font-weight: 700; line-height: 1; }
+.shell-topbar__notification { position: relative; }
+.shell-topbar__notification .shell-nav__count { position: absolute; top: -2px; right: -5px; margin: 0; }
 
 .shell-side__footer { flex: none; margin-top: 0; display: grid; gap: var(--space-4); padding: var(--space-4); background: var(--brand-primary); border-top: 1px solid var(--shell-side-line); }
 
@@ -109,7 +114,7 @@ html { background: var(--bg); }
 
 /* Tableta (caja y cocina): barra compacta con icono y etiqueta. */
 @media (max-width: 1099px) and (min-width: 768px) {
-  .shell { grid-template-columns: 96px minmax(0, 1fr); }
+  .shell { --notification-toast-left: calc(96px + var(--space-4)); grid-template-columns: 96px minmax(0, 1fr); }
   .shell-side { padding: 0; gap: 0; align-items: stretch; }
   .shell-side > .shell-brand { justify-content: center; padding: var(--space-5) var(--space-2); }
   .shell-brand span, .shell-side .shell-nav__label { display: none; }
@@ -128,7 +133,7 @@ html { background: var(--bg); }
 
 /* Móvil (administrador): barra superior y menú de pantalla completa. */
 @media (max-width: 767px) {
-  .shell { grid-template-columns: minmax(0, 1fr); }
+  .shell { --notification-toast-left: var(--space-4); grid-template-columns: minmax(0, 1fr); }
   .shell-side { display: none; }
   .shell-topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-4); min-height: 60px; background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
   .shell-topbar img { width: 32px; height: 32px; border-radius: var(--radius-sm); object-fit: cover; }

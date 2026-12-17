@@ -1,5 +1,9 @@
 # Módulo de pedidos
 
+## Aceptación y pago conversacional (2026-12-11)
+
+`confirmar_pedido` crea `PENDING_DECISION`. ADMIN/CAJA conserva la decisión manual; `ACCEPTED` abre Cocina y después del commit envía el aviso de pago. Retiro pregunta transferencia o efectivo local, según la elección ya registrada; domicilio usa solo transferencia. Un rechazo avisa que no se transfiera. El envío fallido queda como tarea del personal y nunca revierte la transición. La confirmación o rechazo del pago no cambia el estado operativo del pedido.
+
 ## Propósito y alcance
 
 Proyecta pedidos sintéticos y solicitudes confirmadas desde el carrito conversacional con sus unidades históricas, los lista con filtros y paginación en el backend y ejecuta los cambios de estado permitidos por rol: avanzar y retroceder un paso con motivo (los tres roles; segunda ronda, bloque C). El «deshacer» de cocina se retiró. La reserva y el vencimiento siguen fuera de este incremento (ADR-001).
@@ -18,7 +22,7 @@ Proyecta pedidos sintéticos y solicitudes confirmadas desde el carrito conversa
 - `GET /orders/{id}` (todos los roles) añade contacto, retiro/entrega, zona, importes, `customerConfirmedAt`, `restaurantDecisionBy` (correo de quien aceptó o rechazó), unidades históricas, `allowedTransitions` e `history` (más reciente primero: estados, `changeType`, `reasonCode`, `reason`, `actorEmail`, `actorRole`, `createdAt`).
 - `allowedTransitions` es una lista de `{targetStatus, direction: FORWARD|BACKWARD, requiresReason, destructive}` calculada por `OrderTransitionPolicy` según el estado y el rol autenticado. El panel no decide transiciones.
 - `POST /orders/{id}/transitions` (todos los roles; la política restringe por rol): cabecera `Idempotency-Key` (obligatoria, hasta 120 caracteres) y cuerpo `{targetStatus, reasonCode?, reason?}`. Devuelve `{orderId, status, changeType}`; `changeType` vale `AVANCE`, `RETROCESO` o `REPETIDO` si la clave ya se usó.
-- **COCINA no recibe montos**: en lista y detalle `total`, `subtotal`, `deliveryFee`, `paymentStatus`, precios de unidad y recargos de opciones son `null`. Solo ve `ACCEPTED`, `PREPARING`, `READY` y `COMPLETED`; otro estado responde 404. No puede filtrar por pago (403).
+- **COCINA no recibe montos**: en lista y detalle `total`, `subtotal`, `deliveryFee`, `paymentStatus`, precios de unidad y recargos de opciones son `null`. Solo ve `ACCEPTED`, `PREPARING`, `READY`, `DISPATCHED` y `COMPLETED`; otro estado responde 404. No puede filtrar por pago (403).
 
 ### Matriz de transiciones (`OrderTransitionPolicy`)
 
@@ -27,7 +31,8 @@ Proyecta pedidos sintéticos y solicitudes confirmadas desde el carrito conversa
 | `PENDING_DECISION` | `ACCEPTED`, `REJECTED` | — | — |
 | `ACCEPTED` | `PREPARING`, `CANCELLED` | `PREPARING` | — (`PENDING_DECISION` es TBD según ADR-001) |
 | `PREPARING` | `READY` | `READY` | `ACCEPTED` |
-| `READY` | `COMPLETED` | — | `PREPARING` |
+| `READY` | Retiro: `COMPLETED`; domicilio: `DISPATCHED` | — | `PREPARING` |
+| `DISPATCHED` | `COMPLETED` | — | — |
 | `COMPLETED`, `REJECTED`, `CANCELLED`, `EXPIRED` | — | — | — |
 
 `REJECTED` y `CANCELLED` se marcan `destructive`. Motivos de retroceso: `ERROR_AL_AVANZAR`, `CLIENTE_CAMBIO_PEDIDO`, `FALTA_PRODUCTO`, `OTRO`; el texto libre (hasta 300 caracteres) es obligatorio con `OTRO` solo para ADMIN y CAJA: COCINA elige `OTRO` con un toque, sin texto (regla a de la segunda ronda). COCINA no completa desde `READY` ni vuelve de `ACCEPTED` a `PENDING_DECISION`.
@@ -68,3 +73,8 @@ Proyecta pedidos sintéticos y solicitudes confirmadas desde el carrito conversa
 - **TBD:** ¿cómo identificar a la persona si cocina comparte una cuenta (PIN por persona)? El historial de retrocesos guarda al autor de la cuenta.
 - Reserva efectiva, vencimiento automático, notificaciones y política de pago por transición. La creación actual solo proviene del canal privado de pruebas; el webhook oficial todavía no la invoca.
 - `order_unit_option` no tiene columna de cantidad: el mismo extra elegido dos veces son dos filas con el mismo nombre (el panel las agrupa como «x2»); cambiarlo requeriría migración (TBD).
+
+
+## Envío de pedidos a domicilio (2026-12-14)
+
+V28 añade el estado `DISPATCHED` (Enviado) al CHECK de `customer_order`. El flujo de domicilio es `READY → DISPATCHED → COMPLETED`; el de retiro conserva `READY → COMPLETED`. ADMIN y CAJA marcan el despacho y la finalización; COCINA solo prepara y marca Listo. `allowedTransitions` y la validación transaccional consideran `fulfillment_mode`, de modo que no se puede finalizar una entrega todavía lista ni despachar un retiro. El nuevo estado queda en historial, filtros, CRM, pagos y métricas. `estado_pedido` devuelve modalidad, estado verificado y `en_camino` para que Dinia distinga listo, enviado y finalizado sin prometer una entrega prematura. La lista de cocina puede consultar el estado histórico Enviado, pero el tablero sigue mostrando solo Aceptado, En preparación y Listo.

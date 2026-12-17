@@ -59,4 +59,18 @@ class OrderTransitionPolicyTest {
     assertThat(OrderTransitionPolicy.validate("READY", "PREPARING", Role.CAJA, "FALTA_PRODUCTO", null)).isEqualTo(OrderTransitionPolicy.RETROCESO);
     assertThat(OrderTransitionPolicy.validate("PREPARING", "ACCEPTED", Role.ADMIN, "OTRO", "Se cambió de cocinero")).isEqualTo(OrderTransitionPolicy.RETROCESO);
   }
+
+  @Test
+  void deliveryMustBeDispatchedBeforeCompletionAndPickupSkipsDispatch() {
+    assertThat(OrderTransitionPolicy.allowed("READY", "DELIVERY", Role.CAJA)).extracting(Transition::targetStatus)
+      .containsExactly("DISPATCHED", "PREPARING");
+    assertThat(OrderTransitionPolicy.allowed("DISPATCHED", "DELIVERY", Role.CAJA)).extracting(Transition::targetStatus)
+      .containsExactly("COMPLETED");
+    assertThat(OrderTransitionPolicy.allowed("READY", "PICKUP", Role.ADMIN)).extracting(Transition::targetStatus)
+      .containsExactly("COMPLETED", "PREPARING");
+    assertThatThrownBy(() -> OrderTransitionPolicy.validate("READY", "COMPLETED", "DELIVERY", Role.CAJA, null, null))
+      .extracting("code").isEqualTo("TRANSITION_NOT_ALLOWED");
+    assertThatThrownBy(() -> OrderTransitionPolicy.validate("READY", "DISPATCHED", "PICKUP", Role.CAJA, null, null))
+      .extracting("code").isEqualTo("TRANSITION_NOT_ALLOWED");
+  }
 }

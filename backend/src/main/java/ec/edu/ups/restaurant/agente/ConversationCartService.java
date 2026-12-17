@@ -1,6 +1,7 @@
 package ec.edu.ups.restaurant.agente;
 
 import ec.edu.ups.restaurant.common.ApiException;
+import ec.edu.ups.restaurant.pagos.PaymentWorkflowService;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.Normalizer;
@@ -29,15 +30,17 @@ public class ConversationCartService {
   private static final Pattern TIME = Pattern.compile("(?:a\\s+las|para\\s+las|a\\s+la)?\\s*(\\d{1,2})(?::(\\d{2}))?\\s*(a\\.?\\s*m\\.?|p\\.?\\s*m\\.?)?", Pattern.CASE_INSENSITIVE);
   private final DatabaseClient db;
   private final TransactionalOperator tx;
+  private final PaymentWorkflowService payments;
 
-  public ConversationCartService(DatabaseClient db, TransactionalOperator tx) {
+  public ConversationCartService(DatabaseClient db, TransactionalOperator tx, PaymentWorkflowService payments) {
     this.db = db;
     this.tx = tx;
+    this.payments = payments;
   }
 
   public record CatalogOption(UUID id, String name, BigDecimal surcharge) {}
   public record CatalogVariant(UUID id, String name, BigDecimal price, boolean available) {}
-  public record CatalogDish(UUID id, String name, String description, List<CatalogVariant> variants, List<CatalogOption> extras,
+  public record CatalogDish(UUID id, String name, String description, String informationalIngredients, List<CatalogVariant> variants, List<CatalogOption> extras,
                             List<CatalogOption> removableIngredients, List<CatalogOption> instructions) {}
   public record CartOption(String type, String name, BigDecimal surcharge) {}
   public record CartItem(UUID id, UUID variantId, int unitNumber, String dish, String variant, BigDecimal basePrice, BigDecimal subtotal, List<CartOption> options) {}
@@ -58,22 +61,31 @@ public class ConversationCartService {
   }
 
   public Mono<Cart> cart(UUID restaurantId, UUID conversationId) {
-    return base(restaurantId, conversationId).flatMap(base -> items(restaurantId, base.id())
+    return base(restaurantId, conversationId).flatMap(base -> cartFromBase(restaurantId, base));
+  }
+
+  /** Lectura para CRM: una conversación antigua sin carrito no crea datos al abrirla. */
+  public Mono<Cart> cartIfPresent(UUID restaurantId, UUID conversationId) {
+    return findBase(restaurantId, conversationId).flatMap(base -> cartFromBase(restaurantId, base));
+  }
+
+  private Mono<Cart> cartFromBase(UUID restaurantId, CartBase base) {
+    return items(restaurantId, base.id())
       .collectList().flatMap(items -> deliveryFee(restaurantId, base).map(fee -> new Cart(base.id(), base.status(), base.checkoutStep(), base.fulfillmentMode(),
         base.customerName(), base.customerPhone(), base.pickupTime(), base.deliveryZoneId(), base.deliveryAddress(), base.deliveryReference(), items,
-        sum(items), fee, sum(items).add(fee), base.submittedOrderId()))));
+        sum(items), fee, sum(items).add(fee), base.submittedOrderId())));
   }
 
   public Mono<List<CatalogDish>> catalog(UUID restaurantId) {
-    return db.sql("SELECT d.id,d.name,d.description FROM dish d WHERE d.restaurante_id=:r AND d.active=true ORDER BY d.name")
-      .bind("r", restaurantId).map((row, meta) -> new Object[] { row.get("id", UUID.class), row.get("name", String.class), row.get("description", String.class) }).all()
+    return db.sql("SELECT d.id,d.name,d.description,d.informational_ingredients FROM dish d WHERE d.restaurante_id=:r AND d.active=true ORDER BY d.name")
+      .bind("r", restaurantId).map((row, meta) -> new Object[] { row.get("id", UUID.class), row.get("name", String.class), row.get("description", String.class), row.get("informational_ingredients", String.class) }).all()
       .concatMap(row -> {
         UUID dishId = (UUID) row[0];
         return Mono.zip(
           db.sql("SELECT v.id,v.name,v.price,(v.active AND NOT a.sold_out AND (NOT a.tracked OR a.on_hand-a.reserved>0)) available FROM sellable_variant v JOIN availability a ON a.restaurante_id=v.restaurante_id AND a.variant_id=v.id WHERE v.restaurante_id=:r AND v.dish_id=:d ORDER BY v.name")
             .bind("r", restaurantId).bind("d", dishId).map((r, m) -> new CatalogVariant(r.get("id", UUID.class), r.get("name", String.class), r.get("price", BigDecimal.class), Boolean.TRUE.equals(r.get("available", Boolean.class)))).all().collectList(),
           options("extra_option", "surcharge", restaurantId, dishId), options("removable_ingredient", "0", restaurantId, dishId), options("preparation_instruction", "0", restaurantId, dishId))
-          .map(parts -> new CatalogDish(dishId, (String) row[1], (String) row[2], parts.getT1(), parts.getT2(), parts.getT3(), parts.getT4()));
+          .map(parts -> new CatalogDish(dishId, (String) row[1], (String) row[2], (String) row[3], parts.getT1(), parts.getT2(), parts.getT3(), parts.getT4()));
       }).collectList();
   }
 
@@ -127,8 +139,12 @@ public class ConversationCartService {
       if ("SUBMITTED".equals(cart.status())) return Mono.just(cart.submittedOrderId());
       return cart(restaurantId, conversationId).flatMap(full -> {
         if (!"CHECKOUT".equals(full.status())) return Mono.error(new ApiException(HttpStatus.CONFLICT, "CART_CHECKOUT_REQUIRED", "Completa y revisa los datos de entrega o retiro antes de confirmar."));
-        return receiving(restaurantId).then(validateCurrentItems(restaurantId, full.items())).then(conversationCustomer(restaurantId, conversationId)
-          .flatMap(customerId -> createOrder(restaurantId, customerId, full)
+        Mono<Void> paymentReady = "DELIVERY".equals(full.fulfillmentMode())
+          ? payments.bankConfigured(restaurantId).flatMap(ready -> ready ? Mono.empty()
+            : Mono.error(new ApiException(HttpStatus.CONFLICT, "TRANSFER_ACCOUNT_REQUIRED", "El restaurante aún no tiene una cuenta de transferencia para entregas.")))
+          : Mono.empty();
+        return paymentReady.then(validateCurrentItems(restaurantId, full.items())).then(conversationCustomer(restaurantId, conversationId)
+          .flatMap(customerId -> createOrder(restaurantId, conversationId, customerId, full)
             .flatMap(orderId -> db.sql("UPDATE conversation_cart SET status='SUBMITTED',checkout_step='SUBMITTED',submitted_order_id=:order,updated_at=now() WHERE id=:id AND restaurante_id=:r")
               .bind("order", orderId).bind("id", cart.id()).bind("r", restaurantId).fetch().rowsUpdated().thenReturn(orderId))));
       });
@@ -143,8 +159,17 @@ public class ConversationCartService {
   public record FieldError(String code, String field, String value) {}
   public record FulfillmentOutcome(Cart cart, List<FieldError> errors) {}
   public record ConfirmOutcome(String code, Cart cart) {}
-  public record OperationalState(boolean receptionPaused, String pauseReason, boolean deliveryAvailable, BigDecimal deliveryFee,
-                                 String timezone, OffsetDateTime now, List<String> openingHours) {}
+  private record RestaurantInfo(String name, String address, String timezone, BigDecimal latitude, BigDecimal longitude) {}
+  public record OperationalState(String restaurantName, String restaurantAddress, boolean deliveryAvailable, BigDecimal deliveryFee,
+                                 String timezone, OffsetDateTime now, List<String> openingHours, boolean withinOpeningHoursNow,
+                                 String restaurantMapsUrl) {}
+
+  private static String restaurantMapsUrl(BigDecimal latitude, BigDecimal longitude) {
+    if (latitude == null || longitude == null) return null;
+    return "https://www.google.com/maps/search/?api=1&query="
+      + latitude.stripTrailingZeros().toPlainString() + "%2C" + longitude.stripTrailingZeros().toPlainString();
+  }
+  private record OpeningHour(int day, boolean closed, java.time.LocalTime opens, java.time.LocalTime closes) {}
   private record SummaryState(String fingerprint, UUID messageId) {}
   public enum ConfirmationText { EXPLICIT, SHORT_YES, NONE }
 
@@ -326,8 +351,8 @@ public class ConversationCartService {
   }
 
   /**
-   * La hora de retiro debe caer en un horario de atención del día. Sin horarios configurados no se restringe; con
-   * horarios, un día sin fila o marcado como cerrado no admite retiros.
+   * La hora de retiro debe caer en un horario de atención del día. Sin horarios configurados, o sin un intervalo
+   * abierto para el día, no se admiten retiros.
    */
   Mono<Boolean> withinOpeningHours(UUID restaurantId, OffsetDateTime pickup) {
     return restaurantZone(restaurantId).flatMap(zone -> {
@@ -339,7 +364,7 @@ public class ConversationCartService {
         .map((row, meta) -> new Object[] { row.get("day_of_week", Short.class).intValue(), Boolean.TRUE.equals(row.get("closed", Boolean.class)),
           row.get("opens_at", java.time.LocalTime.class), row.get("closes_at", java.time.LocalTime.class) })
         .all().collectList().map(rows -> {
-          if (rows.isEmpty()) return true;
+          if (rows.isEmpty()) return false;
           List<Object[]> today = rows.stream().filter(row -> (int) row[0] == day).toList();
           if (today.isEmpty() || today.stream().anyMatch(row -> (boolean) row[1])) return false;
           return today.stream().anyMatch(row -> !time.isBefore((java.time.LocalTime) row[2]) && time.isBefore((java.time.LocalTime) row[3]));
@@ -395,7 +420,6 @@ public class ConversationCartService {
         return accepted.flatMap(ok -> !ok ? Mono.just(new ConfirmOutcome("CONFIRMACION_NO_EXPLICITA", current))
           : confirm(restaurantId, conversationId).map(created -> new ConfirmOutcome("PEDIDO_CREADO", created))
             .onErrorResume(ApiException.class, error -> switch (error.code()) {
-              case "RECEPTION_PAUSED" -> Mono.just(new ConfirmOutcome("RECEPCION_PAUSADA", current));
               case "CART_VARIANT_UNAVAILABLE" -> Mono.just(new ConfirmOutcome("NO_DISPONIBLE", current));
               default -> Mono.error(error);
             }));
@@ -404,23 +428,49 @@ public class ConversationCartService {
   }
 
   public Mono<OperationalState> operationalState(UUID restaurantId) {
-    Mono<String> timezone = db.sql("SELECT timezone FROM restaurant WHERE id=:r").bind("r", restaurantId).map((row, meta) -> row.get("timezone", String.class)).one();
-    Mono<Object[]> settings = db.sql("SELECT reception_paused,COALESCE(pause_reason,'') reason,delivery_flat_fee FROM operation_settings WHERE restaurante_id=:r")
-      .bind("r", restaurantId).map((row, meta) -> new Object[] { Boolean.TRUE.equals(row.get("reception_paused", Boolean.class)), row.get("reason", String.class), row.get("delivery_flat_fee", BigDecimal.class) })
-      .one().defaultIfEmpty(new Object[] { false, "", null });
-    Mono<List<String>> hours = db.sql("SELECT day_of_week,closed,opens_at::text opens,closes_at::text closes FROM opening_hours WHERE restaurante_id=:r ORDER BY day_of_week,opens_at")
-      .bind("r", restaurantId).map((row, meta) -> {
-        String day = java.time.DayOfWeek.of(((row.get("day_of_week", Integer.class) + 6) % 7) + 1).getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.forLanguageTag("es-EC"));
-        return Boolean.TRUE.equals(row.get("closed", Boolean.class)) ? day + ": cerrado" : day + ": " + row.get("opens", String.class).substring(0, 5) + "-" + row.get("closes", String.class).substring(0, 5);
-      }).all().collectList();
-    return Mono.zip(timezone, settings, hours).map(parts -> new OperationalState((Boolean) parts.getT2()[0], (String) parts.getT2()[1],
-      parts.getT2()[2] != null, (BigDecimal) parts.getT2()[2], parts.getT1(), ZonedDateTime.now(ZoneId.of(parts.getT1())).toOffsetDateTime(), parts.getT3()));
+    Mono<RestaurantInfo> restaurant = db.sql("SELECT name, NULLIF(btrim(address), '') AS address, timezone, delivery_latitude, delivery_longitude FROM restaurant WHERE id=:r")
+      .bind("r", restaurantId).map((row, meta) -> new RestaurantInfo(row.get("name", String.class),
+        row.get("address", String.class), row.get("timezone", String.class),
+        row.get("delivery_latitude", BigDecimal.class), row.get("delivery_longitude", BigDecimal.class))).one();
+    Mono<java.util.Optional<BigDecimal>> fee = db.sql("SELECT delivery_flat_fee FROM operation_settings WHERE restaurante_id=:r")
+      .bind("r", restaurantId).map((row, meta) -> java.util.Optional.ofNullable(row.get("delivery_flat_fee", BigDecimal.class)))
+      .one().defaultIfEmpty(java.util.Optional.empty());
+    Mono<List<OpeningHour>> hours = db.sql("SELECT day_of_week,closed,opens_at,closes_at FROM opening_hours WHERE restaurante_id=:r ORDER BY day_of_week,opens_at")
+      .bind("r", restaurantId).map((row, meta) -> new OpeningHour(row.get("day_of_week", Short.class).intValue(),
+        Boolean.TRUE.equals(row.get("closed", Boolean.class)), row.get("opens_at", java.time.LocalTime.class),
+        row.get("closes_at", java.time.LocalTime.class))).all().collectList();
+    return Mono.zip(restaurant, fee, hours).map(parts -> {
+      RestaurantInfo info = parts.getT1();
+      ZonedDateTime now = ZonedDateTime.now(ZoneId.of(info.timezone()));
+      int today = now.getDayOfWeek().getValue() % 7;
+      var todayHours = parts.getT3().stream().filter(hour -> hour.day() == today).toList();
+      boolean open = !todayHours.isEmpty() && todayHours.stream().noneMatch(OpeningHour::closed)
+        && todayHours.stream().anyMatch(hour -> !now.toLocalTime().isBefore(hour.opens()) && now.toLocalTime().isBefore(hour.closes()));
+      List<String> formatted = parts.getT3().stream().map(hour -> {
+        String day = java.time.DayOfWeek.of((hour.day() + 6) % 7 + 1)
+          .getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.forLanguageTag("es-EC"));
+        return hour.closed() ? day + ": cerrado" : day + ": " + hour.opens().toString().substring(0, 5)
+          + "-" + hour.closes().toString().substring(0, 5);
+      }).toList();
+      return new OperationalState(info.name(), info.address(), parts.getT2().isPresent(), parts.getT2().orElse(null),
+        info.timezone(), now.toOffsetDateTime(), formatted, open, restaurantMapsUrl(info.latitude(), info.longitude()));
+    });
   }
 
   /** Indica si la huella guardada coincide con el carrito actual, es decir, si el cliente ya vio este resumen. */
   public Mono<Boolean> summaryShown(UUID restaurantId, UUID conversationId, Cart cart) {
     return summaryState(restaurantId, conversationId).map(state -> state.fingerprint() != null && state.messageId() != null
       && "CHECKOUT".equals(cart.status()) && state.fingerprint().equals(fingerprint(cart)));
+  }
+
+  /** Identificador del mensaje que mostró el resumen vigente; un botón anterior nunca confirma otro carrito. */
+  public Mono<UUID> currentSummaryMessageId(UUID restaurantId, UUID conversationId) {
+    return cartIfPresent(restaurantId, conversationId).flatMap(cart ->
+      "CHECKOUT".equals(cart.status()) && missing(cart).isEmpty()
+        ? summaryState(restaurantId, conversationId).flatMap(state ->
+            state.messageId() != null && fingerprint(cart).equals(state.fingerprint())
+              ? Mono.just(state.messageId()) : Mono.empty())
+        : Mono.empty());
   }
 
   public Mono<ZoneId> restaurantZone(UUID restaurantId) {
@@ -472,10 +522,14 @@ public class ConversationCartService {
   }
 
   private Mono<CartBase> base(UUID restaurantId, UUID conversationId) {
+    return findBase(restaurantId, conversationId)
+      .switchIfEmpty(Mono.defer(() -> create(restaurantId, conversationId).then(findBase(restaurantId, conversationId))));
+  }
+
+  private Mono<CartBase> findBase(UUID restaurantId, UUID conversationId) {
     return db.sql("SELECT id,status,checkout_step,fulfillment_mode,customer_name,customer_phone,pickup_time,delivery_zone_id,delivery_fee_snapshot,delivery_address,delivery_reference,submitted_order_id FROM conversation_cart WHERE restaurante_id=:r AND conversation_id=:c")
       .bind("r", restaurantId).bind("c", conversationId)
-      .map((row, meta) -> new CartBase(row.get("id", UUID.class), row.get("status", String.class), row.get("checkout_step", String.class), row.get("fulfillment_mode", String.class), row.get("customer_name", String.class), row.get("customer_phone", String.class), row.get("pickup_time", OffsetDateTime.class), row.get("delivery_zone_id", UUID.class), row.get("delivery_fee_snapshot", BigDecimal.class), row.get("delivery_address", String.class), row.get("delivery_reference", String.class), row.get("submitted_order_id", UUID.class))).one()
-      .switchIfEmpty(Mono.defer(() -> create(restaurantId, conversationId).then(base(restaurantId, conversationId))));
+      .map((row, meta) -> new CartBase(row.get("id", UUID.class), row.get("status", String.class), row.get("checkout_step", String.class), row.get("fulfillment_mode", String.class), row.get("customer_name", String.class), row.get("customer_phone", String.class), row.get("pickup_time", OffsetDateTime.class), row.get("delivery_zone_id", UUID.class), row.get("delivery_fee_snapshot", BigDecimal.class), row.get("delivery_address", String.class), row.get("delivery_reference", String.class), row.get("submitted_order_id", UUID.class))).one();
   }
   private record CartBase(UUID id, String status, String checkoutStep, String fulfillmentMode, String customerName, String customerPhone, OffsetDateTime pickupTime,
                           UUID deliveryZoneId, BigDecimal deliveryFeeSnapshot, String deliveryAddress, String deliveryReference, UUID submittedOrderId) {}
@@ -562,16 +616,11 @@ public class ConversationCartService {
       .map(timezone -> { ZonedDateTime now = ZonedDateTime.now(ZoneId.of(timezone)); ZonedDateTime parsed = now.withHour(finalHour).withMinute(minute).withSecond(0).withNano(0); return parsed.isBefore(now) ? parsed.plusDays(1).toOffsetDateTime() : parsed.toOffsetDateTime(); });
   }
   private Mono<UUID> conversationCustomer(UUID restaurantId, UUID conversationId) { return db.sql("SELECT customer_id FROM conversation WHERE restaurante_id=:r AND id=:id").bind("r", restaurantId).bind("id", conversationId).map((row, meta) -> row.get("customer_id", UUID.class)).one(); }
-  private Mono<Void> receiving(UUID restaurantId) {
-    return db.sql("SELECT reception_paused,COALESCE(pause_reason,'') reason FROM operation_settings WHERE restaurante_id=:r")
-      .bind("r", restaurantId).map((row, meta) -> new Object[] { row.get("reception_paused", Boolean.class), row.get("reason", String.class) }).one()
-      .flatMap(state -> Boolean.TRUE.equals(state[0]) ? Mono.error(new ApiException(HttpStatus.CONFLICT, "RECEPTION_PAUSED", "La recepción de pedidos está pausada" + (((String) state[1]).isBlank() ? "." : ": " + state[1]))) : Mono.empty());
-  }
   private Mono<Void> validateCurrentItems(UUID restaurantId, List<CartItem> items) {
     return Flux.fromIterable(items).concatMap(item -> variant(restaurantId, item.variantId())).then();
   }
 
-  private Mono<UUID> createOrder(UUID restaurantId, UUID customerId, Cart cart) {
+  private Mono<UUID> createOrder(UUID restaurantId, UUID conversationId, UUID customerId, Cart cart) {
     UUID orderId = UUID.randomUUID(); UUID correlation = UUID.randomUUID();
     DatabaseClient.GenericExecuteSpec insert = db.sql("INSERT INTO customer_order(id,restaurante_id,customer_id,customer_name,customer_phone,status,payment_status,fulfillment_mode,pickup_time,delivery_address,delivery_reference,delivery_zone_id,delivery_fee,subtotal,total,confirmed_by_customer_at,correlation_id) VALUES(:id,:r,:customer,:name,:phone,'PENDING_DECISION','PENDING',:mode,:pickup,:address,:reference,:zone,:fee,:subtotal,:total,now(),:corr)")
       .bind("id", orderId).bind("r", restaurantId).bind("customer", customerId).bind("name", cart.customerName()).bind("phone", cart.customerPhone()).bind("mode", cart.fulfillmentMode()).bind("fee", cart.deliveryFee()).bind("subtotal", cart.subtotal()).bind("total", cart.total()).bind("corr", correlation)
@@ -582,6 +631,7 @@ public class ConversationCartService {
     insert = cart.deliveryZoneId() == null ? insert.bindNull("zone", UUID.class) : insert.bind("zone", cart.deliveryZoneId());
     return insert.fetch().rowsUpdated()
       .thenMany(Flux.fromIterable(cart.items()).concatMap(item -> insertOrderUnit(restaurantId, orderId, item))).then()
+      .then(payments.create(restaurantId, orderId, conversationId, cart.fulfillmentMode(), cart.total()))
       .then(audit(restaurantId, "CONVERSATION_ORDER_CREATED", orderId, correlation)).thenReturn(orderId);
   }
   private Mono<Void> insertOrderUnit(UUID restaurantId, UUID orderId, CartItem item) {

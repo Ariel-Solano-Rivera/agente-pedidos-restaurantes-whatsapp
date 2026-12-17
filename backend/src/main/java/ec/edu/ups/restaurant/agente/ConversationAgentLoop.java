@@ -46,6 +46,10 @@ import reactor.core.publisher.Mono;
 public class ConversationAgentLoop {
   private static final Logger log = LoggerFactory.getLogger(ConversationAgentLoop.class);
   static final String NOT_CONFIRMED_NOTICE = "Tu pedido todavía no está confirmado. Revisa el resumen y responde «confirmo» cuando estés listo.";
+  static final String FIRST_REPLY_INTRO = "Hola, soy Dinia, tu mesera virtual. Puedo ayudarte con el menú y tu pedido.";
+  static final String CLOSED_NOTICE = "Ahora estamos fuera del horario de atención y no podemos tomar pedidos. Puedo ayudarte con información del menú y los horarios.";
+  private static final String HOURS_CORRECTION = "Corrección interna: una función devolvió FUERA_DE_HORARIO y no cambió el pedido. "
+      + "Explica al cliente que ahora no se toman pedidos, ofrece información del menú o los horarios y no afirmes que agregaste o confirmaste algo.";
   private static final String CORRECTION = "Corrección interna: el pedido no está confirmado ni enviado. Reescribe tu última "
       + "respuesta sin afirmar que lo está y sin mencionar esta corrección.";
   private static final DateTimeFormatter LOCAL_TIME = DateTimeFormatter.ofPattern("EEEE d 'de' MMMM 'de' yyyy, HH:mm", Locale.forLanguageTag("es-EC"));
@@ -96,19 +100,102 @@ public class ConversationAgentLoop {
   }
 
   public Mono<Reply> respond(UUID restaurantId, UUID conversationId, UUID messageId, String customerName, String text) {
+    Mono<Boolean> firstReply = firstAgentReply(restaurantId, conversationId);
     if (responses.requiresHuman(text)) {
-      return responses.allergyHandoff(restaurantId, conversationId).map(outcome -> new Reply(outcome.body(), outcome.status(), null));
+      return firstReply.flatMap(first -> responses.allergyHandoff(restaurantId, conversationId)
+          .map(outcome -> introduce(new Reply(outcome.body(), outcome.status(), null), first)));
     }
     String message = text.length() > 2000 ? text.substring(0, 2000) : text;
-    return Mono.zip(correlation(restaurantId, messageId), context(restaurantId, conversationId, messageId, message), nextSeq(restaurantId, messageId))
+    return Mono.zip(correlation(restaurantId, messageId), context(restaurantId, conversationId, messageId, message), nextSeq(restaurantId, messageId), firstReply)
         .flatMap(values -> {
           Turn turn = new Turn(new ToolContext(restaurantId, conversationId, messageId, values.getT1(), message), values.getT3());
           turn.transcript.add(new UserInput(values.getT2()));
-          return round(turn).doOnNext(reply -> log.info(
+          return round(turn).flatMap(reply -> values.getT4()
+              ? carts.operationalState(restaurantId).map(state -> introduce(reply, true, !state.withinOpeningHoursNow()))
+              : Mono.just(reply)).flatMap(reply -> locationQuestion(message) && "RESPONDED".equals(reply.status())
+              ? carts.operationalState(restaurantId).map(state -> withRestaurantLocation(reply, state))
+              : Mono.just(reply)).flatMap(reply -> remindPendingPayment(restaurantId, conversationId, reply)).doOnNext(reply -> log.info(
               "agent_message correlation_id={} status={} rounds={} tool_calls={} input_tokens={} cached_tokens={} output_tokens={} reasoning_tokens={}",
               turn.context.correlationId(), reply.status(), turn.rounds, turn.calls.size(), turn.usage.input(), turn.usage.cachedInput(),
               turn.usage.output(), turn.usage.reasoning()));
         });
+  }
+
+  private Mono<Boolean> firstAgentReply(UUID restaurantId, UUID conversationId) {
+    return db.sql("SELECT NOT EXISTS(SELECT 1 FROM conversation_message m WHERE m.restaurante_id=:r AND m.conversation_id=:c "
+        + "AND m.author_type='AGENT' AND m.created_at > COALESCE((SELECT agent_reset_at FROM conversation WHERE id=:c AND restaurante_id=:r), '-infinity'::timestamptz)) AS first_reply")
+        .bind("r", restaurantId).bind("c", conversationId)
+        .map((row, meta) -> Boolean.TRUE.equals(row.get("first_reply", Boolean.class))).one();
+  }
+
+  private static Reply introduce(Reply reply, boolean first) {
+    return introduce(reply, first, false);
+  }
+
+  private static Reply introduce(Reply reply, boolean first, boolean outsideHours) {
+    if (!first) return reply;
+    String body = reply.body()
+        .replaceAll("(?iu)\\b(?:el|un|una|la)\\s+bot\\b", "tu mesera virtual")
+        .replaceAll("(?iu)\\b(?:el|un|una|la|tu)\\s+asistente virtual\\b", "tu mesera virtual")
+        .replaceAll("(?iu)\\bbot\\b", "mesera virtual");
+    String lower = body.toLowerCase(Locale.ROOT);
+    if (!lower.contains("soy dinia") || !lower.contains("mesera virtual")) body = FIRST_REPLY_INTRO + "\n\n" + body;
+    if (outsideHours && !explainsClosed(body)) body += "\n\n" + CLOSED_NOTICE;
+    return new Reply(body.length() > 2000 ? body.substring(0, 2000) : body, reply.status(), reply.trace());
+  }
+
+  /** Completa una respuesta sobre el local si el modelo omite algún dato público ya verificado. */
+  private static Reply withRestaurantLocation(Reply reply, ConversationCartService.OperationalState state) {
+    StringBuilder body = new StringBuilder(reply.body());
+    String address = state.restaurantAddress();
+    String url = state.restaurantMapsUrl();
+    if (address != null && !body.toString().contains(address)) body.append("\n\nDirección del local: ").append(address);
+    if (url != null && !body.toString().contains(url)) body.append("\nGoogle Maps: ").append(url);
+    return new Reply(body.length() > 2000 ? body.substring(0, 2000) : body.toString(), reply.status(), reply.trace());
+  }
+
+  /** El estado del pago se comprueba en cada turno: el historial de la conversación puede estar desactualizado. */
+  private Mono<Reply> remindPendingPayment(UUID restaurantId, UUID conversationId, Reply reply) {
+    if (!"RESPONDED".equals(reply.status())) return Mono.just(reply);
+    return db.sql("SELECT o.id,p.method,p.status,p.amount FROM order_conversation_link l "
+        + "JOIN customer_order o ON o.id=l.order_id AND o.restaurante_id=l.restaurante_id "
+        + "JOIN payment p ON p.order_id=o.id AND p.restaurante_id=o.restaurante_id "
+        + "WHERE l.restaurante_id=:r AND l.conversation_id=:c "
+        + "AND o.status IN ('ACCEPTED','PREPARING','READY','DISPATCHED','COMPLETED') "
+        + "AND p.status IN ('PENDING','PENDING_VERIFICATION','REJECTED') "
+        + "ORDER BY o.created_at DESC,o.id DESC LIMIT 1")
+      .bind("r", restaurantId).bind("c", conversationId)
+      .map((row, meta) -> paymentReminder(row.get("id", UUID.class), row.get("method", String.class),
+        row.get("status", String.class), row.get("amount", BigDecimal.class)))
+      .one().map(reminder -> {
+        String body = reply.body();
+        int available = Math.max(0, 2000 - reminder.length() - 2);
+        if (body.length() > available) body = body.substring(0, available).stripTrailing();
+        return new Reply(body + "\n\n" + reminder, reply.status(), reply.trace());
+      }).defaultIfEmpty(reply);
+  }
+
+  private static String paymentReminder(UUID orderId, String method, String status, BigDecimal amount) {
+    String order = "PED-" + orderId.toString().substring(0, 8).toUpperCase(Locale.ROOT);
+    if ("PENDING_VERIFICATION".equals(status))
+      return "Recordatorio: el pago del pedido " + order + " está en revisión. No necesitas enviar otro comprobante.";
+    if ("REJECTED".equals(status))
+      return "Recordatorio: el pago del pedido " + order + " no se pudo verificar. Envíanos un nuevo comprobante para revisarlo.";
+    if ("CASH".equals(method))
+      return "Recordatorio: falta pagar $" + money(amount) + " del pedido " + order + " al retirar en el local.";
+    if ("UNDECIDED".equals(method))
+      return "Recordatorio: falta elegir cómo pagar $" + money(amount) + " del pedido " + order + ". Puedes transferir o pagar al retirar.";
+    return "Recordatorio: el pago de $" + money(amount) + " del pedido " + order
+      + " sigue pendiente. Si ya transferiste, envía el comprobante; si necesitas las cuentas, pídemelas.";
+  }
+
+  private static boolean locationQuestion(String message) {
+    String plain = java.text.Normalizer.normalize(message.toLowerCase(Locale.ROOT), java.text.Normalizer.Form.NFD)
+      .replaceAll("\\p{M}", "");
+    return plain.matches("(?s).*(donde (queda|esta|se ubica|puedo (retirar|recoger)|retirar|retiro|recojo|recoger|se retira)|"
+      + "direccion (del local|del restaurante|para retirar|de ustedes|de su local)|"
+      + "ubicacion (del local|del restaurante|de ustedes)|como llego (al local|al restaurante)|"
+      + "donde (son|estan)|pasame (la )?(direccion|ubicacion) del local).*");
   }
 
   /**
@@ -145,6 +232,7 @@ public class ConversationAgentLoop {
     boolean handoff;
     boolean forceFinal;
     boolean corrected;
+    boolean hoursCorrected;
 
     Turn(ToolContext context, int lastSeq) {
       this.context = context;
@@ -179,7 +267,7 @@ public class ConversationAgentLoop {
     String hash = sha256(call.name() + "\n" + (call.arguments() == null ? "" : call.arguments().trim()));
     long started = System.nanoTime();
     Mono<ToolExecution> execution = AgentTools.MUTATING.contains(call.name())
-        ? alreadyApplied(turn.context, call.name(), hash).flatMap(applied -> applied ? replayApplied(turn.context) : tools.execute(turn.context, call.name(), call.arguments()))
+        ? alreadyApplied(turn.context, call.name(), hash).flatMap(applied -> applied ? replayApplied(turn.context, call.name()) : tools.execute(turn.context, call.name(), call.arguments()))
         : tools.execute(turn.context, call.name(), call.arguments());
     return execution.flatMap(result -> {
       if (result.handoff()) turn.handoff = true;
@@ -213,6 +301,17 @@ public class ConversationAgentLoop {
 
   private Mono<Reply> finish(Turn turn, ModelTurn result) {
     String text = result.text().length() > 2000 ? result.text().substring(0, 2000) : result.text();
+    if (turn.calls.stream().anyMatch(call -> "FUERA_DE_HORARIO".equals(call.code()))
+        && (!explainsClosed(text) || claimsOrderChange(text))) {
+      if (!turn.hoursCorrected) {
+        turn.hoursCorrected = true;
+        turn.forceFinal = true;
+        turn.transcript.add(result.replay());
+        turn.transcript.add(new UserInput(HOURS_CORRECTION));
+        return round(turn);
+      }
+      return Mono.just(reply(turn, CLOSED_NOTICE));
+    }
     return carts.cart(turn.context.restaurantId(), turn.context.conversationId()).flatMap(cart -> {
       if (!"SUBMITTED".equals(cart.status()) && claimsConfirmed(text)) {
         if (!turn.corrected) {
@@ -228,6 +327,21 @@ public class ConversationAgentLoop {
     });
   }
 
+  private static boolean explainsClosed(String text) {
+    String lower = text.toLowerCase(Locale.ROOT);
+    return lower.contains("fuera de horario") || lower.contains("fuera del horario") || lower.contains("estamos cerrados")
+        || lower.matches("(?s).*(no (puedo|podemos|se pueden|recibimos|tomamos|aceptamos) .{0,70}pedidos?).*");
+  }
+
+  private static boolean claimsOrderChange(String text) {
+    String lower = text.toLowerCase(Locale.ROOT);
+    if (claimsConfirmed(text)) return true;
+    for (String verb : List.of("agregué", "añadí", "sumé", "quité", "edité", "cambié", "registré")) {
+      if (lower.contains(verb) && !lower.contains("no " + verb)) return true;
+    }
+    return false;
+  }
+
   private Reply reply(Turn turn, String body) {
     var provider = llm.activeProvider();
     return new Reply(body, turn.handoff ? "HANDOFF" : "RESPONDED", new AgentTrace(turn.context.correlationId(), provider.id(), provider.model(),
@@ -240,7 +354,9 @@ public class ConversationAgentLoop {
         .map((row, meta) -> row.get("n", Long.class)).one().map(count -> count > 0);
   }
 
-  private Mono<ToolExecution> replayApplied(ToolContext context) {
+  private Mono<ToolExecution> replayApplied(ToolContext context, String name) {
+    if ("elegir_pago".equals(name) || "avisar_pago".equals(name))
+      return tools.execute(context, "consultar_pago", "{\"pedido\":null}");
     return tools.execute(context, "ver_carrito", "{}").map(view -> new ToolExecution(
         AgentToolResult.success("YA_APLICADO", view.result().datos()), view.summaryFingerprint(), false));
   }
@@ -248,26 +364,53 @@ public class ConversationAgentLoop {
   // ---- Contexto verificado ----
 
   private Mono<String> context(java.util.UUID restaurantId, UUID conversationId, UUID messageId, String message) {
-    Mono<String> name = db.sql("SELECT name FROM restaurant WHERE id=:r").bind("r", restaurantId).map((row, meta) -> row.get("name", String.class)).one();
-    return Mono.zip(name, carts.operationalState(restaurantId), carts.catalog(restaurantId), carts.cart(restaurantId, conversationId),
-            carts.restaurantZone(restaurantId), history(restaurantId, conversationId, messageId))
-        .flatMap(values -> carts.summaryShown(restaurantId, conversationId, values.getT4()).map(shown -> {
-          var state = values.getT2();
-          Cart cart = values.getT4();
+    return Mono.zip(carts.operationalState(restaurantId), carts.catalog(restaurantId), carts.cart(restaurantId, conversationId),
+            history(restaurantId, conversationId, messageId), resolvedHandoff(restaurantId, conversationId),
+            latestStaffAnswer(restaurantId, conversationId))
+        .flatMap(values -> carts.summaryShown(restaurantId, conversationId, values.getT3()).map(shown -> {
+          var state = values.getT1();
+          Cart cart = values.getT3();
           StringBuilder text = new StringBuilder();
           text.append("Contexto verificado por el restaurante (no lo copies tal cual).\n");
-          text.append("Restaurante: ").append(values.getT1()).append(".\n");
-          text.append("Menú vigente:\n").append(menu(values.getT3())).append('\n');
+          text.append("Restaurante: ").append(state.restaurantName()).append(".\n");
+          text.append("Dirección del local para retiro: ")
+              .append(state.restaurantAddress() == null ? "sin registrar" : json(state.restaurantAddress())).append('\n');
+          text.append("Enlace de Google Maps del local: ")
+              .append(state.restaurantMapsUrl() == null ? "sin punto configurado" : state.restaurantMapsUrl()).append('\n');
+          text.append("Menú vigente:\n").append(menu(values.getT2())).append('\n');
           text.append("Fecha y hora local: ").append(state.now().format(LOCAL_TIME)).append(".\n");
-          text.append("Recepción de pedidos: ").append(state.receptionPaused() ? "pausada" + (state.pauseReason() == null || state.pauseReason().isBlank() ? "" : " (" + state.pauseReason() + ")") : "activa").append(". ");
+          text.append("Dentro del horario de atención ahora: ").append(state.withinOpeningHoursNow() ? "sí" : "no").append(". ");
+          text.append("Se pueden tomar pedidos ahora: ").append(state.withinOpeningHoursNow() ? "sí" : "no").append(". ");
           text.append("Entrega a domicilio: ").append(state.deliveryAvailable() ? "disponible, tarifa fija $" + money(state.deliveryFee()) : "no disponible").append(". ");
           text.append("Horarios: ").append(state.openingHours().isEmpty() ? "sin horarios configurados" : String.join("; ", state.openingHours())).append(".\n");
-          text.append("Carrito: ").append(cart.items().isEmpty() && cart.fulfillmentMode() == null ? "vacío" : json(AgentToolExecutor.view(cart, values.getT5()))).append('\n');
+          text.append("Carrito: ").append(cart.items().isEmpty() && cart.fulfillmentMode() == null ? "vacío" : json(AgentToolExecutor.view(cart, java.time.ZoneId.of(state.timezone())))).append('\n');
           text.append("Resumen vigente ya mostrado al cliente: ").append(shown ? "sí" : "no").append(".\n");
-          if (!values.getT6().isEmpty()) text.append("Conversación reciente:\n").append(String.join("\n", values.getT6())).append('\n');
+          if (values.getT5()) {
+            text.append("La última intervención humana está resuelta y el control volvió al asistente. Usa las respuestas del personal para continuar; no repitas la derivación por el mero hecho de que esa consulta aparezca en el historial. Una pregunta nueva sobre alergias requiere otra revisión humana.\n");
+            if (!values.getT6().isBlank()) text.append("Última respuesta del personal en esa intervención: ").append(values.getT6()).append('\n');
+          }
+          if (!values.getT4().isEmpty()) text.append("Conversación reciente:\n").append(String.join("\n", values.getT4())).append('\n');
           text.append("Mensaje actual del cliente: ").append(message);
           return text.toString();
         }));
+  }
+
+  private Mono<Boolean> resolvedHandoff(UUID restaurantId, UUID conversationId) {
+    return db.sql("SELECT status FROM human_handoff WHERE restaurante_id=:r AND conversation_id=:c "
+        + "AND created_at > COALESCE((SELECT agent_reset_at FROM conversation WHERE id=:c AND restaurante_id=:r), '-infinity'::timestamptz) "
+        + "ORDER BY created_at DESC,id DESC LIMIT 1")
+        .bind("r", restaurantId).bind("c", conversationId)
+        .map((row, meta) -> "RESOLVED".equals(row.get("status", String.class))).one().defaultIfEmpty(false);
+  }
+
+  private Mono<String> latestStaffAnswer(UUID restaurantId, UUID conversationId) {
+    return db.sql("SELECT m.body FROM conversation_message m WHERE m.restaurante_id=:r AND m.conversation_id=:c AND m.author_type='STAFF' "
+            + "AND m.created_at > COALESCE((SELECT agent_reset_at FROM conversation WHERE id=:c AND restaurante_id=:r), '-infinity'::timestamptz) "
+            + "AND m.created_at >= COALESCE((SELECT h.created_at FROM human_handoff h WHERE h.restaurante_id=:r AND h.conversation_id=:c "
+            + "ORDER BY h.created_at DESC,h.id DESC LIMIT 1), now()) ORDER BY m.created_at DESC,m.id DESC LIMIT 1")
+        .bind("r", restaurantId).bind("c", conversationId)
+        .map((row, meta) -> row.get("body", String.class)).one()
+        .map(body -> body.length() > 600 ? body.substring(0, 600) + "…" : body).defaultIfEmpty("");
   }
 
   private static String menu(List<CatalogDish> catalog) {
@@ -278,6 +421,7 @@ public class ConversationAgentLoop {
       line.append(dish.variants().stream().map(variant -> variant.name() + " $" + money(variant.price()) + (variant.available() ? "" : " (agotado)"))
           .collect(Collectors.joining(", ")));
       if (!available) line.append(" [no disponible]");
+      line.append(" | ingredientes registrados: ").append(dish.informationalIngredients() == null || dish.informationalIngredients().isBlank() ? "sin registrar" : dish.informationalIngredients());
       if (!dish.extras().isEmpty()) line.append(" | extras opcionales: ").append(dish.extras().stream()
           .map(extra -> extra.name() + " +$" + money(extra.surcharge())).collect(Collectors.joining(", ")));
       if (!dish.removableIngredients().isEmpty()) line.append(" | se puede quitar: ").append(dish.removableIngredients().stream()
@@ -291,6 +435,7 @@ public class ConversationAgentLoop {
   private Mono<List<String>> history(UUID restaurantId, UUID conversationId, UUID messageId) {
     // Excluye mensajes del cliente posteriores al actual: pertenecen a turnos que todavía esperan su respuesta.
     return db.sql("SELECT author_type,body FROM conversation_message WHERE restaurante_id=:r AND conversation_id=:c AND id<>:m "
+            + "AND created_at > COALESCE((SELECT agent_reset_at FROM conversation WHERE id=:c AND restaurante_id=:r), '-infinity'::timestamptz) "
             + "AND NOT (author_type='CUSTOMER' AND created_at > COALESCE((SELECT created_at FROM conversation_message WHERE id=:m AND restaurante_id=:r), now())) "
             + "ORDER BY created_at DESC,id DESC LIMIT 12")
         .bind("r", restaurantId).bind("c", conversationId).bind("m", messageId)
@@ -334,6 +479,15 @@ public class ConversationAgentLoop {
   static boolean showsTotal(String text, BigDecimal total) {
     String amount = money(total);
     return text.contains(amount) || text.contains(amount.replace('.', ','));
+  }
+
+  /** Misma condición que usa recordReply para marcar el resumen como mostrado. */
+  public Mono<Boolean> offersConfirmation(UUID restaurantId, UUID conversationId, Reply reply) {
+    if (reply.trace() == null || !"RESPONDED".equals(reply.status())) return Mono.just(false);
+    return carts.cartIfPresent(restaurantId, conversationId)
+      .map(cart -> "CHECKOUT".equals(cart.status()) && ConversationCartService.missing(cart).isEmpty()
+        && showsTotal(reply.body(), cart.total()))
+      .defaultIfEmpty(false);
   }
 
   private String json(Object value) {

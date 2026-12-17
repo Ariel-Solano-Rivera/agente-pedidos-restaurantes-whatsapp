@@ -38,3 +38,8 @@ Consulta categorías y platos del restaurante, y permite a ADMIN crear un plato 
 - **TBD:** ¿cómo marca ADMIN/CAJA un plato como agotado o pasa una variante a «sin control de cantidad» desde el panel? Hoy `sold_out` solo se cambia por base de datos y el primer ajuste activa el control. ¿Una reserva futura debe validar stock en variantes sin control?
 - **TBD:** ¿la categoría debe estar activa para crear o editar un plato?
 - Edición de instrucciones y múltiples presentaciones, auditoría de cambios de menú. El RAG textual actual no materializa un índice; sincronización/invalidez será necesaria si se incorporan embeddings.
+
+
+## Ingredientes informativos del plato (2026-12-14)
+
+`dish.informational_ingredients` ya existía. ADMIN ahora puede enviarlo en POST y editarlo en PUT mediante `informationalIngredients` (hasta 1000 caracteres); cadena vacía lo borra y omitirlo en PUT conserva el valor anterior para clientes antiguos. `GET /menu/dishes` lo entrega como `ingredients`. Es texto descriptivo verificado por ADMIN, distinto de extras opcionales y de ingredientes autorizados para retirar. No requiere migración.
